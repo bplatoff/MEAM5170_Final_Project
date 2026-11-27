@@ -162,7 +162,19 @@ class TestFeedback(unittest.TestCase):
 class TestAdapter(unittest.TestCase):
     def test_planner_friction(self):
         self.assertAlmostEqual(planner_friction(0.0, CFG), 0.25)
-        self.assertAlmostEqual(planner_friction(math.radians(10), CFG), 0.12)
+        self.assertAlmostEqual(planner_friction(math.radians(10), CFG), 0.06)
+
+    def test_planner_never_asks_more_than_the_qp(self):
+        for deg in (2, 5, 10, 12):
+            th = math.radians(deg)
+            self.assertLessEqual(planner_friction(th, CFG) * CFG.gravity, CFG.uphill_limit(th) + 1e-12)
+            self.assertLessEqual(planner_friction(th, CFG) * CFG.gravity, CFG.turn_limit + 1e-12)
+
+    def test_uphill_limit_keeps_the_lqr_reserve(self):
+        th, g = math.radians(10), CFG.gravity
+        self.assertAlmostEqual(CFG.uphill_limit(th), 0.665, places=3)
+        no_reserve = (CFG.mu_lo * math.cos(th) - math.sin(th)) * g                  # 1.19 m/s^2, the old limit
+        self.assertLess(CFG.uphill_limit(th), no_reserve - CFG.delta * g * math.cos(th) + 1e-9)
 
     def test_course_loads_with_counter_clockwise_obstacles(self):
         g = load_course(COURSE)
@@ -312,7 +324,7 @@ class TestMeasuredQP(unittest.TestCase):
                                                               self.radii)
         self.assertTrue(on_slope.success)
         demand = np.hypot(on_slope.a[:, 0] + g * math.sin(slope), on_slope.a[:, 1])
-        self.assertLessEqual(demand.max(), MEASURED.mu_lo * g * math.cos(slope) / math.cos(math.pi / 16) + 1e-3)
+        self.assertLessEqual(demand.max(), MEASURED.slope_friction_radius(slope) + 1e-3)   # polygon inside the circle
         self.assertLessEqual(on_slope.a[:, 0].max(), MEASURED.uphill_limit(slope) + 1e-3)
         self.assertGreater(on_slope.a[0, 1], 1.0)                   # still corrects sideways
         flat = self.qp().solve(offset, self.x, self.a, self.yaw, MEASURED.robot_radius, self.radii)
@@ -386,8 +398,8 @@ class TestMeasuredQP(unittest.TestCase):
         self.assertTrue(sol.success)
         self.assertGreater(sol.slack_body.max(), 0.01)
         self.assertGreater(sol.slack_speed.max(), 0.01)
-        polygon_corner = MEASURED.accel_limit / math.cos(math.pi / 16)      # the 16-sided limit is outside the circle
-        self.assertLessEqual(np.linalg.norm(sol.a, axis=1).max(), polygon_corner + 1e-3)
+        # the 16-sided limit sits inside the circle: its corners touch it, so no command exceeds accel_limit
+        self.assertLessEqual(np.linalg.norm(sol.a, axis=1).max(), MEASURED.accel_limit + 1e-3)
 
 
 class TestClosedLoop(unittest.TestCase):

@@ -21,8 +21,9 @@ from scipy.optimize import least_squares
 
 from planning.planner_helpers import polygon_halfspaces
 from planning.robust_control.tube_error_model import design_tube_error_model
+from trackA.mid_layer.config import INSCRIBED, POLYGON_SIDES
 
-N_DIRS = 16                     # polygon approximation of the speed and acceleration circles
+N_DIRS = POLYGON_SIDES          # polygon approximation of the speed, acceleration and slope friction circles
 CARRIED_SLACK_LINEAR = 1e4
 CARRIED_SLACK_QUADRATIC = 1e2
 ACTIVATION = 2.0                # [m] obstacles farther than this from the prediction are left out
@@ -175,7 +176,7 @@ class NominalQP:
                 add(row, self._isv(k), -1.0)
                 row += 1
 
-        self.r_fric = row                                       # d . a_k <= mu_lo g cos(theta) - d . [g sin(theta), 0]
+        self.r_fric = row                                       # d . a_k <= R cos(pi/16) - d . [g sin(theta), 0]
         if self.measured:                                       # friction on a slope: uphill and sideways share it
             for k in range(N):
                 for th in angles:
@@ -224,9 +225,9 @@ class NominalQP:
         x[0] = x0
         for k in range(self.N):
             a = a_ref[k] + self.K_qp @ (x[k] - x_ref[k])
-            size = np.linalg.norm(a)
-            if size > self.cfg.accel_limit:
-                a *= self.cfg.accel_limit / size
+            size, limit = np.linalg.norm(a), self.cfg.accel_limit * INSCRIBED     # inside the QP's polygon
+            if size > limit:
+                a *= limit / size
             x[k + 1] = self.A @ x[k] + self.B @ a
         return x
 
@@ -280,17 +281,18 @@ class NominalQP:
         lba, uba = -INF * np.ones(self.nc), INF * np.ones(self.nc)
         if self.measured:
             # The uphill and turn limits each assume the other direction uses no friction. On a slope this polygon
-            # couples them: ||(a_x + g sin(theta), a_y)|| <= mu_lo g cos(theta). Its +x face is the uphill limit.
+            # couples them: ||(a_x + g sin(theta), a_y)|| <= R = (mu_lo - delta) g cos(theta), with the corners on
+            # the circle (faces at R cos(pi/16)). Its +x face is the uphill limit.
             d_x = np.cos(np.arange(N_DIRS) * 2 * np.pi / N_DIRS)
             for k in np.flatnonzero(slope_theta > 0.0):
                 grav, th = cfg.gravity, slope_theta[k]
                 r = self.r_fric + N_DIRS * k
-                uba[r:r + N_DIRS] = cfg.mu_lo * grav * np.cos(th) - d_x * grav * np.sin(th)
+                uba[r:r + N_DIRS] = cfg.slope_friction_radius(th) * INSCRIBED - d_x * grav * np.sin(th)
         lba[self.r_dyn:self.r_dyn + 4 * N] = 0.0
         uba[self.r_dyn:self.r_dyn + 4 * N] = 0.0
         b0 = self.A @ x0
         lba[self.r_dyn:self.r_dyn + 4], uba[self.r_dyn:self.r_dyn + 4] = b0, b0
-        uba[self.r_acc:self.r_acc + N_DIRS * N] = cfg.accel_limit
+        uba[self.r_acc:self.r_acc + N_DIRS * N] = cfg.accel_limit * INSCRIBED     # corners on the circle
         uba[self.r_speed:self.r_speed + N_DIRS * N] = cfg.v_max
 
         vals = self.A_vals.copy()

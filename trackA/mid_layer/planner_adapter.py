@@ -83,8 +83,11 @@ def load_course(path) -> CourseGeometry:
 
 
 def planner_friction(theta: float, cfg) -> float:
-    """friction_mu that makes ||a|| <= mu g satisfy the turn limit and the uphill limit everywhere."""
-    mu = min(cfg.mu_lo - cfg.delta, cfg.mu_lo * math.cos(theta) - math.sin(theta))
+    """friction_mu that makes ||a|| <= mu g satisfy the turn limit and, on a slope, the QP's uphill limit everywhere.
+
+    Both come from MidLayerConfig, so the reference never asks for more than the QP allows."""
+    limits = [cfg.turn_limit] + ([cfg.uphill_limit(theta)] if theta > 0.0 else [])
+    mu = min(limits) / cfg.gravity
     if mu <= 0.0:
         raise NoFeasiblePlan(f"no acceleration margin at mu_lo = {cfg.mu_lo} on a {math.degrees(theta):.1f} deg slope")
     return math.floor(mu * 100 + 1e-9) / 100

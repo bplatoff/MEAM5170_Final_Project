@@ -5,6 +5,9 @@ import numpy as np
 
 from planning.robot_footprint import three_circle_parameters
 
+POLYGON_SIDES = 16                             # the QP's polygons for its acceleration, slope friction and speed circles
+INSCRIBED = float(np.cos(np.pi / POLYGON_SIDES))  # face distance of a polygon whose corners sit on its circle
+
 
 @dataclass(frozen=True)
 class MidLayerConfig:
@@ -114,11 +117,21 @@ class MidLayerConfig:
 
     @property
     def accel_limit(self) -> float:
+        """Radius of the overall acceleration circle; the QP's 16-sided polygon sits inside it (faces at INSCRIBED)."""
         return (self.mu_plan - self.delta) * self.gravity
 
     @property
     def turn_limit(self) -> float:
+        """Sideways (turn) limit across the reference velocity. A slab, so it needs no inscribing."""
         return (self.mu_lo - self.delta) * self.gravity
 
+    def slope_friction_radius(self, theta: float) -> float:
+        """(mu_lo - delta) g cos(theta): the friction circle on a slope, keeping delta for the LQR correction. The
+        measured-state QP limits ||(a_x + g sin(theta), a_y)|| to it with a 16-sided polygon inside the circle."""
+        return (self.mu_lo - self.delta) * self.gravity * float(np.cos(theta))
+
     def uphill_limit(self, theta: float) -> float:
-        return (self.mu_lo * np.cos(theta) - np.sin(theta)) * self.gravity
+        """Largest uphill acceleration: the +x face of that inscribed slope polygon, used by both start modes and by
+        the planner (0.67 m/s^2 at 10 deg with mu_lo 0.3, delta 0.05). Before the friction-limit fix it was
+        (mu_lo cos(theta) - sin(theta)) g = 1.19 m/s^2, with no reserve (trackA/plans/friction_limits.md)."""
+        return self.slope_friction_radius(theta) * INSCRIBED - self.gravity * float(np.sin(theta))
