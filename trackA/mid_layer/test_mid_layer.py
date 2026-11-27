@@ -162,7 +162,7 @@ class TestFeedback(unittest.TestCase):
 class TestAdapter(unittest.TestCase):
     def test_planner_friction(self):
         self.assertAlmostEqual(planner_friction(0.0, CFG), 0.25)
-        self.assertAlmostEqual(planner_friction(math.radians(10), CFG), 0.06)
+        self.assertAlmostEqual(planner_friction(math.radians(10), CFG), 0.11)
 
     def test_planner_never_asks_more_than_the_qp(self):
         for deg in (2, 5, 10, 12):
@@ -170,11 +170,11 @@ class TestAdapter(unittest.TestCase):
             self.assertLessEqual(planner_friction(th, CFG) * CFG.gravity, CFG.uphill_limit(th) + 1e-12)
             self.assertLessEqual(planner_friction(th, CFG) * CFG.gravity, CFG.turn_limit + 1e-12)
 
-    def test_uphill_limit_keeps_the_lqr_reserve(self):
+    def test_uphill_limit_is_the_inscribed_polygon_face(self):
         th, g = math.radians(10), CFG.gravity
-        self.assertAlmostEqual(CFG.uphill_limit(th), 0.665, places=3)
-        no_reserve = (CFG.mu_lo * math.cos(th) - math.sin(th)) * g                  # 1.19 m/s^2, the old limit
-        self.assertLess(CFG.uphill_limit(th), no_reserve - CFG.delta * g * math.cos(th) + 1e-9)
+        self.assertAlmostEqual(CFG.uphill_limit(th), 1.139, places=3)
+        circle = (CFG.mu_lo * math.cos(th) - math.sin(th)) * g                     # 1.19 m/s^2, decision A3.5
+        self.assertLess(CFG.uphill_limit(th), circle)
 
     def test_course_loads_with_counter_clockwise_obstacles(self):
         g = load_course(COURSE)

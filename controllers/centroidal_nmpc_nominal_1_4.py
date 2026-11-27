@@ -9,10 +9,10 @@ What changes compared to upstream:
         slope_feet  (8)            terrain slope (dz/dx, dz/dy) under FL, FR, RL, RR, flattened [sx_FL, sy_FL, ...]
         walls       (3 * K_WALLS)  K half-spaces [a_x, a_y, b] meaning  a_x * x + a_y * y <= b  on the CoM
     The upstream scalar mu (param[4]) is still filled but no longer used by the friction cone.
-  * Friction cone: an 8-face pyramid inscribed in the true cone (create_friction_cone_constraints), so it never allows
-    more than mu and allows at least 0.924 mu in every direction; upstream's 4 faces allowed sqrt(2) mu diagonally.
-    Rows 0-8 use mu_feet[0] (FL), 9-17 mu_feet[1] (FR), 18-26 mu_feet[2] (RL), 27-35 mu_feet[3] (RR); in each leg's
-    block the 8 faces come first, then the normal-force row. Parameters are per shooting stage, so mu can change
+  * Friction cone: a 16-face pyramid inscribed in the true cone (create_friction_cone_constraints), so it never allows
+    more than mu and allows at least 0.981 mu in every direction; upstream's 4 faces allowed sqrt(2) mu diagonally.
+    Rows 0-16 use mu_feet[0] (FL), 17-33 mu_feet[1] (FR), 34-50 mu_feet[2] (RL), 51-67 mu_feet[3] (RR); in each leg's
+    block the 16 faces come first, then the normal-force row. Parameters are per shooting stage, so mu can change
     along the horizon.
   * Slopes: each foot's pyramid is built in the surface frame (n, t, b) of the terrain under it (surface_frame()),
     not in the world axes, so it is correct on a ramp tilted in x, y or both. Zero slope gives back the world axes,
@@ -47,7 +47,7 @@ from quadruped_pympc.controllers.gradient.nominal.centroidal_model_nominal impor
 from quadruped_pympc.controllers.gradient.nominal.centroidal_nmpc_nominal import ACADOS_INFTY, Acados_NMPC_Nominal
 
 K_WALLS = 4                # number of wall slots in the generated solver (changing it regenerates the solver)
-FRICTION_FACES = 8         # faces of each foot's friction pyramid, inscribed in the cone (upstream uses 4, not inscribed)
+FRICTION_FACES = 16        # faces of each foot's friction pyramid, inscribed in the cone (upstream uses 4, not inscribed)
 INACTIVE_B = 1e3           # [m] b of an unused wall slot: 0 <= 1e3 always holds
 WALL_SLACK_LINEAR = 1e5    # exact (L1) penalty on wall violation, large so the wall acts hard when feasible
 WALL_SLACK_QUADRATIC = 1e3
@@ -188,7 +188,7 @@ class PerFootFrictionWallNMPC(Acados_NMPC_Nominal):
         ground (MuJoCo's elliptic cone) can give. Here face k has outward direction d_k = cos(phi_k) t + sin(phi_k) b,
         phi_k = 2 pi k / F, and sits at mu cos(pi / F):  (d_k - mu cos(pi / F) n) . f <= 0.  Its corners lie on the
         circle ||f_tan|| = mu f_n, so it never allows more than mu, and it allows at least mu cos(pi / F) in every
-        direction (0.924 mu for 8 faces): exactly that straight uphill (+t), sideways (+-b) and along the diagonals.
+        direction (0.981 mu for 16 faces, 0.924 mu for 8): exactly that straight uphill (+t), sideways (+-b) and along the diagonals.
 
         Upstream fixes n = (0, 0, 1), t = (1, 0, 0), b = (0, 1, 0) (world axes), which is only right on flat ground.
         Here n, t, b come from surface_frame(sx, sy); with sx = sy = 0 they are those same world axes.

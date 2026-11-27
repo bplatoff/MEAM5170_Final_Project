@@ -12,6 +12,12 @@
 
 Numbers are for θ = 10°, μ_lo = 0.3, δ = 0.05.
 
+**Branch `trackA-friction-candidate` changes two rows of this plan**, following the Results below:
+- **Low-level pyramid:** 16 faces (at least 0.981·μ = 0.294 in every direction, 17 rows per leg).
+- **Slope friction polygon and uphill limit:** no δ. The radius is μ_lo·g·cos θ·cos(π/16) = 2.84 m/s², the uphill limit is 1.14 m/s², and the planner uses 0.11 g on the ramp.
+
+The other rows are as below.
+
 | Limit | Where | Now | New |
 |---|---|---|---|
 | Low-level pyramid, per foot | `create_friction_cone_constraints` | 4 faces at μ: 0.3 straight, up to 0.42 diagonal | 8 faces with corners on the circle, faces aligned with uphill and sideways: 0.277 to 0.3 (at least 0.924·μ in every direction). 9 rows per leg instead of 5 |

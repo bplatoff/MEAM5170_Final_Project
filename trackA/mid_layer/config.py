@@ -126,12 +126,14 @@ class MidLayerConfig:
         return (self.mu_lo - self.delta) * self.gravity
 
     def slope_friction_radius(self, theta: float) -> float:
-        """(mu_lo - delta) g cos(theta): the friction circle on a slope, keeping delta for the LQR correction. The
-        measured-state QP limits ||(a_x + g sin(theta), a_y)|| to it with a 16-sided polygon inside the circle."""
-        return (self.mu_lo - self.delta) * self.gravity * float(np.cos(theta))
+        """mu_lo g cos(theta): the friction circle on a slope. The measured-state QP limits ||(a_x + g sin(theta), a_y)||
+        to it with a 16-sided polygon inside the circle. No delta here: with delta the uphill limit fell to 0.67 m/s^2
+        at 10 deg, and after a barrier push the measured QP could not climb out of a backward slide on the ramp
+        (trackA/plans/friction_limits.md, Results)."""
+        return self.mu_lo * self.gravity * float(np.cos(theta))
 
     def uphill_limit(self, theta: float) -> float:
         """Largest uphill acceleration: the +x face of that inscribed slope polygon, used by both start modes and by
-        the planner (0.67 m/s^2 at 10 deg with mu_lo 0.3, delta 0.05). Before the friction-limit fix it was
-        (mu_lo cos(theta) - sin(theta)) g = 1.19 m/s^2, with no reserve (trackA/plans/friction_limits.md)."""
+        the planner: (mu_lo cos(theta) cos(pi/16) - sin(theta)) g = 1.14 m/s^2 at 10 deg with mu_lo 0.3. Decision A3.5's
+        rule (mu_lo cos(theta) - sin(theta)) g = 1.19 m/s^2 is the circle's; the polygon's face is slightly inside it."""
         return self.slope_friction_radius(theta) * INSCRIBED - self.gravity * float(np.sin(theta))

@@ -10,7 +10,7 @@ Each test builds one MPC input (Go2 standing, all four feet in stance), solves, 
   4. Slopes: surface_frame is orthonormal and matches the closed forms; the cone rows reject standing on a slope
      steeper than atan(mu cos(pi/8)); in the solver, the world-vertical cone breaks the true (surface-frame) friction
      limit when pushing uphill and the slope cone does not, for a ramp in x and one in y.
-     4d. The 8-face pyramid, row by row: a tangential force below mu cos(pi/8) passes in every direction and one above
+     4d. The 16-face pyramid, row by row: a tangential force below mu cos(pi/16) passes in every direction and one above
      mu fails in every direction, on flat ground and on a ramp (upstream's 4 faces let sqrt(2) mu through diagonally).
   5. Default: with no set_friction / set_walls / set_slope, and away from the friction limit, the solution matches
      upstream's nominal MPC. At the limit they differ on purpose: upstream's 4-face pyramid allows more friction.
@@ -247,7 +247,9 @@ def main():
     mu_cfg = float(cfg.mpc_params["mu"])
     inside = max(ratio(g_up).max(), ratio(g_ours).max()) < mu_cfg * np.cos(np.pi / FRICTION_FACES) - TOL
     results.append(report("defaults match upstream away from the friction limit",
-                          inside and np.allclose(g_up, g_ours, atol=1e-2),
+                          # 0.05 N: with 16 faces the extra inactive rows still move the converged solution by
+                          # about 0.02 N (0.05% of the foot forces)
+                          inside and np.allclose(g_up, g_ours, atol=5e-2),
                           f"max |dGRF| {np.abs(g_up - g_ours).max():.2e} N; max friction ratio "
                           f"{max(ratio(g_up).max(), ratio(g_ours).max()):.3f} (limit {mu_cfg * np.cos(np.pi / FRICTION_FACES):.3f})"))
 

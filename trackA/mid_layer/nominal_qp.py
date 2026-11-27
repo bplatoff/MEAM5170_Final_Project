@@ -281,7 +281,7 @@ class NominalQP:
         lba, uba = -INF * np.ones(self.nc), INF * np.ones(self.nc)
         if self.measured:
             # The uphill and turn limits each assume the other direction uses no friction. On a slope this polygon
-            # couples them: ||(a_x + g sin(theta), a_y)|| <= R = (mu_lo - delta) g cos(theta), with the corners on
+            # couples them: ||(a_x + g sin(theta), a_y)|| <= R = mu_lo g cos(theta), with the corners on
             # the circle (faces at R cos(pi/16)). Its +x face is the uphill limit.
             d_x = np.cos(np.arange(N_DIRS) * 2 * np.pi / N_DIRS)
             for k in np.flatnonzero(slope_theta > 0.0):
