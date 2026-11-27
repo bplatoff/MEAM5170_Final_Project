@@ -180,10 +180,17 @@ def bare_clearance(log, geometry, cfg, every=25) -> float:
     return float(best)
 
 
+def _friction_map(name):
+    if name == "none":
+        return None
+    from trackC.friction_map import PriorFrictionMap
+    return PriorFrictionMap()
+
+
 def run_once(course=DEFAULT_COURSE, controller="tube", seed=None, push="none", conversion="lag_inverse", timeout=120.0,
              render=False, log_dir="data/run_midlayer", tag=None, plot=False, cfg=None, solver_dir=None,
              push_accel=WORST_ACCEL, footprint=None, qp_start=None, plan_cache=None, gap=None, variant=None,
-             sampled_start=False) -> dict:
+             sampled_start=False, friction_map=None) -> dict:
     if solver_dir:                  # a private acados build folder, so runs can go in parallel
         import controllers.centroidal_nmpc_nominal_1_4 as low_level
         Path(solver_dir).mkdir(parents=True, exist_ok=True)
@@ -226,10 +233,12 @@ def run_once(course=DEFAULT_COURSE, controller="tube", seed=None, push="none", c
         base.update(course_source=str(source), gap=gap, variant=variant)
     if start_pose is not None:
         base.update(start_pose=list(start_pose))
+    if friction_map is not None:
+        base.update(friction_map=type(friction_map).__name__)
     try:
         summary = run(course, timeout=timeout, render=render, log_dir=log_dir, plot=plot, mpc_kind="perfoot",
                       mu_feet=[cfg.mu_lo] * 4, seed=seed, tag=tag, follower_factory=factory,
-                      push=push_now if push != "none" else None, start_pose=start_pose)
+                      push=push_now if push != "none" else None, start_pose=start_pose, friction_map=friction_map)
     except NoFeasiblePlan as err:
         return dict(base, outcome="no feasible plan", detail=str(err))
 
@@ -281,6 +290,8 @@ if __name__ == "__main__":
     ap.add_argument("--plan-cache", default=None, help="folder of saved plans, shared by runs on the same seed")
     ap.add_argument("--gap", type=float, default=None, help="mid-ramp gap of a swept course such as mixed_v1 [m]")
     ap.add_argument("--variant", default=None, choices=("low", "high"), help="patch around the mid-ramp gap")
+    ap.add_argument("--friction-map", default="none", choices=("none", "prior"),
+                    help="per-foot cone friction from trackC.friction_map each step (prior: 0.3 everywhere)")
     ap.add_argument("--sampled-start", action="store_true",
                     help="spawn at trackC.start_pose.sample_start(course, seed) instead of the course start plus jitter")
     a = ap.parse_args()
@@ -288,6 +299,7 @@ if __name__ == "__main__":
                       log_dir=a.log_dir, tag=a.tag, plot=a.plot, solver_dir=a.solver_dir,
                       push_accel=a.push_accel, footprint=a.footprint, qp_start=a.qp_start, plan_cache=a.plan_cache,
                       gap=a.gap, variant=a.variant, sampled_start=a.sampled_start,
+                      friction_map=_friction_map(a.friction_map),
                       cfg=replace(MidLayerConfig(), v_cmd_max_lateral=a.v_lat_max) if a.v_lat_max else None)
     text = json.dumps(result, indent=1, default=float)
     print(text)
