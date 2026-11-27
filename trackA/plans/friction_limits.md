@@ -86,7 +86,16 @@ Every batch ran from a fixed copy of its commit; each results folder is under `t
 
 **Deviation from the plan:** the full batch ran on 16 faces without δ, not the approved 8 faces with δ, because the approved variant failed the ramp-climb criterion and created the slides. This needs Jacob's OK before the PR. The approved variant's runs are committed for comparison.
 
-## Next: push margin (measured start)
+## Push margin (measured start): tried, rejected
+
+**Result (Nov 27, `bb5bb11`, `trackA/results/friction_limits/push_margin_measured/comparison.md`):** the margin makes pushed runs worse. On the 16-face, no-δ variant, it was implemented as a sideways-only cap on the slope: |a_y| ≤ 1.776 m/s² at 10°, with the uphill face untouched.
+- **At 1.25 m/s²:** 5 of 8 runs have contact (before: none), 3 of them with the body against the barrier. The median clearance falls from 0.175 to 0.004 m.
+- **At 1.0 m/s²:** more runs leave the tube (0 → 2 on the 1.7 m course, 0 → 4 on the 1.25 m course), and the worst clearance falls by about 0.1 m.
+- **Without pushes:** nothing changes.
+
+**Why it fails:** the QP's sideways acceleration is what fights the push. Capping it makes the robot give way sooner, and the low level's friction pyramid already keeps the forces it delivers feasible. Not merged. The code stays on branch `trackA-friction16-nodelta-margin` for reference.
+
+The plan as written before the run:
 
 - **Reserve a margin m of the slope polygon's sideways reach** for disturbances, starting with m = 0.5 m/s². Shrinking the whole polygon does not work: its uphill face (0.67 m/s²) would turn negative for m > 0.67 and force the robot downhill.
 - **Why 0.5:** after this plan, the low level can give about 2.1 to 2.35 m/s² sideways while holding on the slope. A 1.0 m/s² push leaves 1.1 to 1.35, and the QP plans with 1.65, so m = 0.5 brings the QP to 1.15.
