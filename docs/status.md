@@ -3,7 +3,7 @@
 Where the work stands against the plan (`docs/plan.md`, Development steps). Update this file in the same PR as
 the work it describes: change the state, add the evidence (PR, test, results file), and bump "Last updated".
 
-**Last updated:** Nov 27, 2026 (task 2.4, mid-layer robust MPC; tasks 2.3b to 2.3g)  
+**Last updated:** Nov 27, 2026 (friction-limit runs; task 2.4, mid-layer robust MPC; tasks 2.3b to 2.3g)  
 
 **States:** Done · In progress · Not started · Blocked (say on what)
 
@@ -13,7 +13,7 @@ the work it describes: change the state, add the evidence (PR, test, results fil
 |:--|:--|:--|:--|
 | M0 kickoff | Nov 2 | Done | Parameter sheet v0.3, demo runs on every machine |
 | M1 stage 1 | Nov 11 | Done | Merged Nov 20 (PR #5); exit test in `trackA/results/phase1/summary.md` |
-| M2 stage 2 validated | Nov 27 (moved from Nov 24, E1) | At risk | 2.4 done. Still needs 2.3, 2.5, 2.6 and 2.7, so it cannot be validated by Nov 27. 2.7 also waits on the friction-limit fix (`trackA/plans/friction_limits.md`) |
+| M2 stage 2 validated | Nov 27 (moved from Nov 24, E1) | At risk | 2.4 done. Still needs 2.3, 2.5, 2.6 and 2.7, so it cannot be validated by Nov 27. 2.7 also waits on the friction-limit fix (`trackA/plans/friction_limits.md`; runs done Nov 27, waiting on Jacob's choice of variant and the team's OK on the uphill rule) |
 | M3 stage 3 | Dec 3 | Not started | |
 | Code freeze | Dec 5 | | |
 | Submission | Dec 10 | | |
@@ -34,7 +34,7 @@ the work it describes: change the state, add the evidence (PR, test, results fil
 | 2.1 | Error model, LQR K, ellipsoid, ρ < 1 | B | Nov 10 to 13 | Done | `planning/robust_control/tube_error_model.py` (PR #3) |
 | 2.2 | r_w from the shortfall, α_k recursion, radii in meters | B | Nov 12 to 16 | Done | `planning/robust_control/friction_tube.py` (PRs #4, #6); r0 still 0 until 2.5 |
 | 2.3 | Mixed courses, batch runner, metrics | C | Nov 10 to 14 | In progress (late) | Breakdown below; 2.5 needs it by Nov 24 |
-| 2.4 | Mid-layer robust MPC | A, with B | Nov 12 to 23 | Done | `trackA/mid_layer/` (QP + LQR, three circles; each QP solve starts from the measured state, `--qp-start carried` keeps the nominal instead), `trackA/sim/run_midlayer.py`, `trackA/sim/compare_midlayer.py`; 43 tests (`python -m unittest trackA.mid_layer.test_mid_layer`). No push: 10/10 goals on 1.7 m openings, at most 5.4 cm error, no contact; after the world-frame merge, seed 3 matches (66.6 s, 5.4 cm), worst QP solve 13 ms run alone (budget 100 ms). Sideways pushes: 8/8 goals at 1.0 and 1.25 m/s², but a front leg touched the ramp barrier in 3 of 24 pushed runs (at most 9 mm), and some pushed solves took over 100 ms with 6 runs in parallel; the carried version had no contact but fell in 4/8 at 1.25 m/s². Plan and results: `trackA/plans/mid_lvl_MPC_24.md`, `trackA/results/mid_layer_j9*/`. Next: friction-limit fix and push margin before 2.7 |
+| 2.4 | Mid-layer robust MPC | A, with B | Nov 12 to 23 | Done | `trackA/mid_layer/` (QP + LQR, three circles; each QP solve starts from the measured state, `--qp-start carried` keeps the nominal instead), `trackA/sim/run_midlayer.py`, `trackA/sim/compare_midlayer.py`; 43 tests (`python -m unittest trackA.mid_layer.test_mid_layer`). No push: 10/10 goals on 1.7 m openings, at most 5.4 cm error, no contact; after the world-frame merge, seed 3 matches (66.6 s, 5.4 cm), worst QP solve 13 ms run alone (budget 100 ms). Sideways pushes: 8/8 goals at 1.0 and 1.25 m/s², but a front leg touched the ramp barrier in 3 of 24 pushed runs (at most 9 mm), and some pushed solves took over 100 ms with 6 runs in parallel; the carried version had no contact but fell in 4/8 at 1.25 m/s². Plan and results: `trackA/plans/mid_lvl_MPC_24.md`, `trackA/results/mid_layer_j9*/`. Friction-limit fix (branch `trackA-friction`, not yet in a PR): with a 16-face pyramid and no δ on the uphill limit, the pushed batch has 66/66 goals, no fall, no contact (before: 4 falls, 3 runs with contact), and worst error with pushes rises 2 to 10 cm (`trackA/results/friction_limits/full_batch_16f_nodelta/comparison.md`). Next: choose the variant, push margin, PR |
 | 2.5 | Disturbance check (r_w, lag, time at limit, drift, heading) | B | Nov 17 to 24 | Not started | Needs 2.3 runs |
 | 2.6 | End-to-end stage 2 | A | Nov 20 to 25 | Not started | 2.4 done. Needs `run()` to take a start pose and path array and run the mid layer (Jacob, next; replaces Ben's `batch_sim.py` shim), the friction-limit fix, and Ben's 2.3 branch |
 | 2.7 | Stage 2 validation, 20 seeds per gap | B | Nov 23 to 27 | Not started | Needs 2.5, 2.6 |

@@ -1,6 +1,6 @@
 # Friction limits: low-level pyramid and mid-layer limits
 
-*Nov 26, 2026. Not started. Owner: Jacob. Separate branch and PR, after the 2.4 merge and PR. Affects Austin (uphill rule, tube) and Ben (shared low-level controller).*
+*Nov 26, 2026. Runs done Nov 27 (see Results): the variant that met the criteria differs from the plan below (16 faces, no δ). Waiting on Jacob's choice before the PR. Owner: Jacob. Separate branch and PR, after the 2.4 merge and PR. Affects Austin (uphill rule, tube) and Ben (shared low-level controller).*
 
 ## Why
 
@@ -62,6 +62,30 @@ If step 2 changes the outcome, an optional repeat of it with only the low-level 
 
 Then commit the results, a results section in this plan and `docs/status.md`, and open the PR. It holds the code commit and the results commit.
 
+## Results (Nov 27)
+
+Every batch ran from a fixed copy of its commit; each results folder is under `trackA/results/friction_limits/`, and its `summary.md` names the commit. "Before" is the Nov 24 to 26 batches on the same seeds; step 0 showed they are a valid baseline.
+
+| Variant (branch, commit) | Ramp climb, no push | Quick read: the 10 contact and fall runs | Full batch |
+|---|---|---|---|
+| Before | follower 42.2 s; mid layer worst 6.2 cm | 6/10 goals, 4 falls (carried at 1.25), 3 with contact (measured) | 4 falls, 3 with contact in 54 runs |
+| **As planned:** 8 faces, δ on slope polygon and uphill limit (`trackA-friction`, `fac2b6b`) | All goals. Follower 46.2 s (+9.5%, **fails** the 5% criterion); mid layer worst 13 to 14 cm, many saturated commands | Carried: all 4 falls now reach the goal. Measured: the 3 old contacts are gone, but seeds 3 and 7 at 1.25 **back down the ramp about 2.6 m** after the barrier push (worst error 4.6 m) and a rear leg touches the left wall | Not run |
+| 16 faces, δ (`trackA-friction16`, `4d433ea`) | Follower 43.9 s (+4.0%, passes); mid layer worst 7.0 / 7.2 cm | Same as 8 faces, slides included | Not run |
+| **16 faces, no δ** (`trackA-friction16-nodelta`, `681654a`) | Same as 16 faces with δ (the climb never reaches the uphill limit) | **10/10 goals, no contact, no fall**; slides gone (35 and 27 cm) | **66/66 goals, no fall, no contact** |
+| 8 faces, no δ (`trackA-friction-nodelta`, `4b9eafc`) | Not run | Not run | Not run |
+
+**Full batch, 16 faces without δ** (`full_batch_16f_nodelta/comparison.md`):
+- **Safety improved.** No falls (carried at 1.25 m/s² fell in 4/8 before) and no run with contact (3 before). The worst body clearance with pushes is 12.4 cm (before: contact). There are no low-level solve failures, before or after.
+- **Tracking got worse under pushes.** Without pushes, the worst error rises about 1 cm (6.2 → 7.0 cm carried, 4.6 → 5.6 cm measured), and time to goal is unchanged. With pushes, the median worst error rises 2 to 10 cm. QP measured at 1.25 m/s² leaves the tube on 7 of 8 seeds (4 before), but it stays clear of the barriers (median clearance 0.256 → 0.175 m). A weaker push is absorbed with less sideways force, so it moves the robot further, but no longer into the barrier.
+- **QP time.** With 6 runs in parallel, measured at 1.25 m/s² still has 33 solves over 100 ms (worst 208 ms, before 387 ms). Speed and tube slack fell from 250 to 105 solves.
+
+**What the runs show:**
+1. **δ on the uphill limit causes the slides.** With δ, the uphill limit is 0.67 m/s². After a barrier push the robot slips back, and each measured-start solve begins from the negative velocity, so the QP can only climb out at 0.67 m/s² and the command stays negative for seconds. Without δ (1.14 m/s²), the same seeds' worst errors are 35 and 27 cm. The face count does not matter here: 8 and 16 faces slid the same way.
+2. **8 faces cost too much uphill friction for the climb.** They give 0.277 straight uphill (16 faces give 0.294), and the follower's climb slowed by 9.5%.
+3. **A weakness remains in measured start.** When acceleration-limited, it still echoes the measured velocity. A stronger push or a lower μ could bring the slides back. Possible fixes: no backward command on the ramp (v_cmd,x ≥ 0 there), or anchoring the command to the reference velocity instead of v_meas while the QP is at a limit.
+
+**Deviation from the plan:** the full batch ran on 16 faces without δ, not the approved 8 faces with δ, because the approved variant failed the ramp-climb criterion and created the slides. This needs Jacob's OK before the PR. The approved variant's runs are committed for comparison.
+
 ## Next: push margin (measured start)
 
 - **Reserve a margin m of the slope polygon's sideways reach** for disturbances, starting with m = 0.5 m/s². Shrinking the whole polygon does not work: its uphill face (0.67 m/s²) would turn negative for m > 0.67 and force the robot downhill.
@@ -71,8 +95,12 @@ Then commit the results, a results section in this plan and `docs/status.md`, an
 
 ## Team decisions needed before the PR
 
-1. **Uphill rule (Austin).** Decision A3.5 and `docs/plan.md` set a_up ≤ (μ_lo cos θ − sin θ)·g, and Austin's TODO 8 adds it to the planner. Adding δ changes a closed decision, so the decision sheet and `docs/decisions.md` must change with this PR. This plan adds δ and the 16-gon factor, giving 0.67 m/s² at 10°. Both controllers should follow the same rule. Otherwise Austin's planner may ask for up to 1.19 m/s² uphill, more than the QP allows.
-2. **Tube size (Austin, task 2.2).** The tube assumes the low level delivers μ_lo = 0.3 in every direction, but the 8-face pyramid only guarantees 0.277. Sized for 0.277, the tube grows from 26.3 to 29.3 cm, and the smallest passable opening rises by about 6 cm, to roughly 1.12 m. Recommendation: keep 0.3 for M2, record the gap, and let task 2.5's measured drift decide.
-3. **Shared low level (Ben).** The path follower and Ben's batch runner use the same low-level controller, so their results change too. Ben's ramp test stalled at μ = 0.2; step 1 rechecks the climb.
+1. **Uphill rule (Austin).** Decision A3.5 and `docs/plan.md` set a_up ≤ (μ_lo cos θ − sin θ)·g, and Austin's TODO 8 adds it to the planner. This plan added δ, giving 0.67 m/s² at 10°, but the runs argue against it (Results, point 1). **Without δ, the rule stays A3.5**, apart from the 16-gon factor: μ_lo·g cos θ·cos(π/16) − g sin θ = 1.14 m/s² instead of 1.19, so the polygon never exceeds the circle. That factor is still a small change to a closed decision, so record it in the sheet and in `docs/decisions.md`. Both controllers should follow the same rule.
+2. **Tube size (Austin, task 2.2).** The tube assumes the low level delivers μ_lo = 0.3 in every direction. The tube is linear in the shortfall μ_plan − μ_lo, so sizing it for the pyramid's guarantee gives the following:
+   - **8 faces** (guarantee 0.277): the tube grows from 26.3 to 29.3 cm, and the smallest passable opening rises to roughly 1.12 m, so 1.1 m no longer passes.
+   - **16 faces** (guarantee 0.294): the tube grows to 27.1 cm, and the opening rises by about 1.6 cm, still under 1.1 m.
 
-In the PR, update `docs/decisions.md` (a new entry for the 8-face pyramid, the uphill rule with δ and the tube choice), `docs/plan.md` (the uphill rule and the wording of B4) and `docs/status.md`.
+   Recommendation: keep 0.3 for M2, record the gap, and let task 2.5's measured drift decide.
+3. **Shared low level (Ben).** The path follower and Ben's batch runner use the same low-level controller, so their results change too. Ben's ramp test stalled at μ = 0.2. With 16 faces the follower's 10° climb at 0.3 is 4% slower (8 faces: 9.5%).
+
+In the PR, update `docs/decisions.md` (a new entry for the pyramid's face count, the uphill rule and the tube choice), `docs/plan.md` (the uphill rule and the wording of B4) and `docs/status.md`.
