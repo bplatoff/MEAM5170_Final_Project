@@ -71,7 +71,7 @@ Every batch ran from a fixed copy of its commit; each results folder is under `t
 | Before | follower 42.2 s; mid layer worst 6.2 cm | 6/10 goals, 4 falls (carried at 1.25), 3 with contact (measured) | 4 falls, 3 with contact in 54 runs |
 | **As planned:** 8 faces, δ on slope polygon and uphill limit (`trackA-friction`, `fac2b6b`) | All goals. Follower 46.2 s (+9.5%, **fails** the 5% criterion); mid layer worst 13 to 14 cm, many saturated commands | Carried: all 4 falls now reach the goal. Measured: the 3 old contacts are gone, but seeds 3 and 7 at 1.25 **back down the ramp about 2.6 m** after the barrier push (worst error 4.6 m) and a rear leg touches the left wall | Not run |
 | 16 faces, δ (`trackA-friction16`, `4d433ea`) | Follower 43.9 s (+4.0%, passes); mid layer worst 7.0 / 7.2 cm | Same as 8 faces, slides included | Not run |
-| **16 faces, no δ** (`trackA-friction16-nodelta`, `681654a`) | Same as 16 faces with δ (the climb never reaches the uphill limit) | **10/10 goals, no contact, no fall**; slides gone (35 and 27 cm) | **66/66 goals, no fall, no contact** |
+| **16 faces, no δ** (`trackA-friction16-nodelta`, `681654a`) | From the full batch's no-push runs (same 9 runs): follower 43.9 s (+4.0%); mid layer worst 7.0 / 5.6 cm (carried / measured), 0 / 21 saturated commands | **10/10 goals, no contact, no fall**; slides gone (35 and 27 cm) | **66/66 goals, no fall, no contact** |
 | 8 faces, no δ (`trackA-friction-nodelta`, `4b9eafc`) | Not run | Not run | Not run |
 
 **Full batch, 16 faces without δ** (`full_batch_16f_nodelta/comparison.md`):
