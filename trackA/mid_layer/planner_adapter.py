@@ -17,7 +17,7 @@ obstacles MuJoCo builds, including the mid-ramp barrier of a swept course such a
 import math
 import os
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -39,6 +39,7 @@ RETRY_TIME = 4.0        # [s] added to T when a solve fails
 MAX_ATTEMPTS = 4
 CHECK_DT = 0.02         # [s]
 ASTAR_RESOLUTION = 0.1  # [m] A* grid for the route length and the planner's warm start
+SEED_NARROW_OPENINGS = True   # if A* finds no route, warm-start the planner with corridor_seed instead
 
 
 class NoFeasiblePlan(RuntimeError):
@@ -146,6 +147,7 @@ def route_length(start, goal, geometry: CourseGeometry, tube: float, cfg) -> flo
         path = astar_three_circle_path(
             start_state, goal_state, geometry.bounds, geometry.obstacles, cfg.robot_length, cfg.robot_width,
             safety_margin=cfg.r_safety + tube + cfg.heading_margin, resolution=ASTAR_RESOLUTION, extra_clearance=0.01,
+            yaw_mode=cfg.plan_yaw, fixed_yaw=0.0,
         )
     else:
         inflation = cfg.robot_radius + tube
@@ -158,6 +160,47 @@ def route_length(start, goal, geometry: CourseGeometry, tube: float, cfg) -> flo
     return float(np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1)))
 
 
+def corridor_seed(start, goal, geometry: CourseGeometry, lead=0.6) -> np.ndarray:
+    """Hand-made warm start for openings too narrow for the grid A*: straight through the middle of each obstacle row's
+    widest free interval, `lead` m before and after the row. Only an initial guess: the collocation NLP still enforces
+    every inflated constraint. Stopgap until Track B's A* seed fix (2.4 plan, Austin's TODO 2)."""
+    rows = {}
+    for o in geometry.obstacles:
+        rows.setdefault(round(float(o[:, 0].mean()), 2), []).append(o)
+    y_lo, y_hi = geometry.bounds[2], geometry.bounds[3]
+    points = [np.asarray(start, dtype=float)]
+    for _, members in sorted(rows.items()):
+        x_a, x_b = min(o[:, 0].min() for o in members), max(o[:, 0].max() for o in members)
+        free, edge = [], y_lo
+        for a, b in sorted((o[:, 1].min(), o[:, 1].max()) for o in members):
+            if a > edge:
+                free.append((edge, a))
+            edge = max(edge, b)
+        if edge < y_hi:
+            free.append((edge, y_hi))
+        lo, hi = max(free, key=lambda f: f[1] - f[0])
+        y = 0.5 * (lo + hi)
+        points += [np.array([x_a - lead, y]), np.array([x_b + lead, y])]
+    points.append(np.asarray(goal, dtype=float))
+    path = [points[0]]
+    for a, b in zip(points[:-1], points[1:]):            # densify, like an A* polyline (about 5 cm spacing)
+        n = max(1, int(np.ceil(np.linalg.norm(b - a) / 0.05)))
+        path += [a + (b - a) * (i / n) for i in range(1, n + 1)]
+    return np.array(path)
+
+
+@contextmanager
+def _planner_seed(path):
+    """Make plan_trajectory start from `path` instead of its own three-circle A* (see corridor_seed)."""
+    import planning.direct_collocation as dc
+    saved = dc.astar_three_circle_path
+    dc.astar_three_circle_path = lambda *args, **kwargs: np.asarray(path, dtype=float)
+    try:
+        yield
+    finally:
+        dc.astar_three_circle_path = saved
+
+
 def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None, variant=None) -> Plan:
     """Plan from the measured start to the course goal. Raises NoFeasiblePlan if no route is found."""
     geometry = load_course(course_path, gap=gap, variant=variant)
@@ -166,10 +209,14 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
     model = model if model is not None else design_tube_error_model(cfg.dt_fb)
     r_extra = 0.0
 
+    seed = None
     try:
         L = route_length(start, goal, geometry, constant_tube_radius(60.0, cfg, model), cfg)
     except (ValueError, RuntimeError) as err:
-        raise NoFeasiblePlan(f"no route on {geometry.name}: {err}") from err
+        if not (SEED_NARROW_OPENINGS and cfg.footprint == "three_circle"):
+            raise NoFeasiblePlan(f"no route on {geometry.name}: {err}") from err
+        seed = corridor_seed(start, goal, geometry)       # A* grid too coarse for the opening: hand-made warm start
+        L = float(np.sum(np.linalg.norm(np.diff(seed, axis=0), axis=1)))
     has_ramp = geometry.course.theta > 0.0
     speed_limit = cfg.v_ramp if has_ramp else cfg.v_max
     T = math.ceil(L / (NOMINAL_SPEED_RAMP if has_ramp else NOMINAL_SPEED) / KNOT_DT) * KNOT_DT
@@ -184,10 +231,13 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
             "tube_position_margin_m": tube + cfg.heading_margin,
         }
         if cfg.footprint == "three_circle":
-            planner_cfg.update(footprint_yaw_mode="path_tangent", footprint_yaw=float(start_yaw),
-                               footprint_max_yaw_rate=cfg.yaw_ref_rate)
+            if cfg.plan_yaw == "fixed":         # body keeps facing +x (the course direction) and side-steps
+                planner_cfg.update(footprint_yaw_mode="fixed", footprint_yaw=0.0)
+            else:
+                planner_cfg.update(footprint_yaw_mode="path_tangent", footprint_yaw=float(start_yaw),
+                                   footprint_max_yaw_rate=cfg.yaw_ref_rate)
         try:
-            with _quiet():
+            with _quiet(), (_planner_seed(seed) if seed is not None else nullcontext()):
                 result = plan_trajectory(np.r_[start, 0.0, 0.0], np.r_[goal, 0.0, 0.0], geometry, planner_cfg)
         except (ValueError, RuntimeError) as err:
             raise NoFeasiblePlan(f"planner rejected {geometry.name}: {err}") from err
@@ -209,7 +259,8 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
             last = f"cut the inflated constraints by {100 * -slack:.2f} cm between samples"
             continue
         return Plan(reference, geometry, tube, circle, T, slack, attempt,
-                    {"status": result["return_status"], "r_extra": r_extra, "friction_mu": geometry.friction_mu})
+                    {"status": result["return_status"], "r_extra": r_extra, "friction_mu": geometry.friction_mu,
+                     "seed": "corridor" if seed is not None else "astar"})
     raise NoFeasiblePlan(f"no valid plan on {geometry.name} after {MAX_ATTEMPTS} attempts: {last}")
 
 

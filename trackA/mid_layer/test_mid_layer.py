@@ -16,7 +16,7 @@ from trackA.mid_layer.controller import TubeMidLayer
 from trackA.mid_layer.feedback import lqr_acceleration, velocity_command, yaw_rate_command
 from trackA.mid_layer.nominal_qp import NominalQP
 from trackA.mid_layer.planner_adapter import (Plan, CourseGeometry, clearance, constant_tube_radius, load_course,
-                                              plan_from_trajectory, planner_friction)
+                                              corridor_seed, plan_from_trajectory, planner_friction)
 from trackA.mid_layer.reference import PlannerReference, waypoint_yaw_reference, wrap_to_pi
 from trackA.mid_layer.tube import TubeTracker
 from trackC.course import Course
@@ -191,6 +191,16 @@ class TestAdapter(unittest.TestCase):
             barrier = max(g.obstacles, key=lambda o: o[:, 1].max() - o[:, 1].min())
             self.assertAlmostEqual(barrier[:, 1].min(), 0.0)            # attached to the right wall (y = 0)
             self.assertAlmostEqual(g.bounds[3] - barrier[:, 1].max(), gap)
+
+    def test_corridor_seed_goes_through_the_middle_of_each_opening(self):
+        mixed = Path(__file__).resolve().parents[2] / "trackC" / "courses" / "mixed_v1.yaml"
+        g = load_course(mixed, gap=1.1, variant="low")
+        seed = corridor_seed(np.array([1.0, 1.5]), g.goal, g)
+        np.testing.assert_allclose(seed[0], [1.0, 1.5])
+        np.testing.assert_allclose(seed[-1], g.goal)
+        beside = (seed[:, 0] >= 5.8) & (seed[:, 0] <= 6.1)                 # alongside the mid-ramp barrier
+        np.testing.assert_allclose(seed[beside, 1], 3.0 - 1.1 / 2)            # middle of the 1.1 m gap
+        self.assertLess(np.linalg.norm(np.diff(seed, axis=0), axis=1).max(), 0.051)
 
     def test_plan_from_an_external_trajectory(self):
         r = straight_reference()

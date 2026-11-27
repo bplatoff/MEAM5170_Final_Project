@@ -40,6 +40,8 @@ class MidLayerConfig:
     v_cmd_max_ramp: float = 0.45    # [m/s] commanding more than this on the ramp gains almost no speed
     w_max: float = 0.6              # [rad/s] yaw-rate command
     yaw_ref_rate: float = 0.5       # [rad/s] leaves 0.1 rad/s for yaw correction
+    plan_yaw: str = "path_tangent"  # "path_tangent": the plan turns the body along the path. "fixed": it keeps
+                                    # facing +x and side-steps, so A* never turns in place (narrower openings)
     k_yaw: float = 1.5              # [1/s] yaw gain, same as PathFollower
 
     # Response of Quadruped-PyMPC to a velocity command, v_dot = (k v_cmd - v) / tau, in the body frame.
@@ -72,6 +74,8 @@ class MidLayerConfig:
             raise ValueError("conversion must be 'lag_inverse' or 'b3'")
         if self.footprint not in ("three_circle", "single_circle"):
             raise ValueError("footprint must be 'three_circle' or 'single_circle'")
+        if self.plan_yaw not in ("path_tangent", "fixed"):
+            raise ValueError("plan_yaw must be 'path_tangent' or 'fixed'")
         if self.qp_start not in ("measured", "carried"):
             raise ValueError("qp_start must be 'measured' or 'carried'")
         if self.eps_yaw < 0.0:
