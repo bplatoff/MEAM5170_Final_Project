@@ -11,7 +11,8 @@ The patches here replace work that Track B and Track C still own, without editin
   * every plan checked on a 0.02 s grid, with the margin raised if it cuts a constraint between samples
   * yaw from the heading between knots, only with the one-circle comparison footprint
   * "no feasible plan" returned as a status
-  * bounds and obstacles read from the course file in whatever frame it uses
+Courses are read through Track C's loader (trackC.course_spec, trackC.planner_env), so the planner sees exactly the
+obstacles MuJoCo builds, including the mid-ramp barrier of a swept course such as mixed_v1.
 """
 import math
 import os
@@ -20,7 +21,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
-import yaml
 
 from planning.direct_collocation import plan_trajectory
 from planning.footprint_astar import astar_three_circle_path
@@ -29,6 +29,8 @@ from planning.robust_control.friction_tube import compute_friction_tube_position
 from planning.robust_control.tube_error_model import design_tube_error_model
 from trackA.mid_layer.reference import PlannerReference, waypoint_yaw_reference
 from trackC.course import Course
+from trackC.course_spec import load_course_cfg
+from trackC.planner_env import obstacle_polygons
 
 KNOT_DT = 0.4           # [s] a multiple of the QP step, so the reference is exact on the QP grid
 NOMINAL_SPEED = 0.30    # [m/s] average speed used to pick T on a flat course
@@ -36,6 +38,7 @@ NOMINAL_SPEED_RAMP = 0.15   # [m/s] same, on a course with a ramp, where the low
 RETRY_TIME = 4.0        # [s] added to T when a solve fails
 MAX_ATTEMPTS = 4
 CHECK_DT = 0.02         # [s]
+ASTAR_RESOLUTION = 0.1  # [m] A* grid for the route length and the planner's warm start
 
 
 class NoFeasiblePlan(RuntimeError):
@@ -68,16 +71,12 @@ class Plan:
     info: dict = field(default_factory=dict)
 
 
-def load_course(path) -> CourseGeometry:
-    with open(path) as f:
-        cfg = yaml.safe_load(f)
+def load_course(source, gap=None, variant=None) -> CourseGeometry:
+    """source: course YAML path or dict. gap, variant: mid-ramp overrides, as in trackC.terrain_gen."""
+    cfg = load_course_cfg(source, gap=gap, variant=variant)      # schema checked, mid-ramp barrier expanded
     c = cfg["course"]
     course = Course(c)
-    obstacles = []
-    for o in cfg.get("obstacles", []):
-        (x, y), (length, width) = o["center"], o["size"]
-        xa, xb, ya, yb = x - length / 2, x + length / 2, y - width / 2, y + width / 2
-        obstacles.append(np.array([[xa, ya], [xb, ya], [xb, yb], [xa, yb]], dtype=float))  # counter-clockwise
+    obstacles = [np.asarray(o, dtype=float) for o in obstacle_polygons(cfg)]   # counter-clockwise boxes
     bounds = (course.x0, course.x3, course.y0, course.y1)     # inner wall faces, world frame (A1)
     return CourseGeometry(cfg["name"], course, bounds, obstacles, np.asarray(c["goal"], dtype=float))
 
@@ -146,7 +145,7 @@ def route_length(start, goal, geometry: CourseGeometry, tube: float, cfg) -> flo
     if cfg.footprint == "three_circle":
         path = astar_three_circle_path(
             start_state, goal_state, geometry.bounds, geometry.obstacles, cfg.robot_length, cfg.robot_width,
-            safety_margin=cfg.r_safety + tube + cfg.heading_margin, resolution=0.1, extra_clearance=0.01,
+            safety_margin=cfg.r_safety + tube + cfg.heading_margin, resolution=ASTAR_RESOLUTION, extra_clearance=0.01,
         )
     else:
         inflation = cfg.robot_radius + tube
@@ -154,14 +153,14 @@ def route_length(start, goal, geometry: CourseGeometry, tube: float, cfg) -> flo
         path = astar_initial_path(
             start_state=start_state, goal_state=goal_state,
             bounds=(x_lo + inflation, x_hi - inflation, y_lo + inflation, y_hi - inflation),
-            obstacles=geometry.obstacles, inflation_radius=inflation, resolution=0.1, extra_clearance=0.01,
+            obstacles=geometry.obstacles, inflation_radius=inflation, resolution=ASTAR_RESOLUTION, extra_clearance=0.01,
         )
     return float(np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1)))
 
 
-def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None) -> Plan:
+def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None, variant=None) -> Plan:
     """Plan from the measured start to the course goal. Raises NoFeasiblePlan if no route is found."""
-    geometry = load_course(course_path)
+    geometry = load_course(course_path, gap=gap, variant=variant)
     geometry.friction_mu = planner_friction(geometry.course.theta, cfg)
     start, goal = np.asarray(start_xy, dtype=float), geometry.goal
     model = model if model is not None else design_tube_error_model(cfg.dt_fb)
@@ -181,7 +180,7 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None) -> Plan:
         planner_cfg = {
             "N": int(round(T / KNOT_DT)), "T": T, "max_speed": speed_limit, "smoothness_weight": 1.0,
             "robot_length": cfg.robot_length, "robot_width": cfg.robot_width, "r_safety": cfg.r_safety + r_extra,
-            "astar_resolution": 0.1, "astar_clearance": 0.01, "footprint_model": cfg.footprint,
+            "astar_resolution": ASTAR_RESOLUTION, "astar_clearance": 0.01, "footprint_model": cfg.footprint,
             "tube_position_margin_m": tube + cfg.heading_margin,
         }
         if cfg.footprint == "three_circle":
@@ -212,3 +211,25 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None) -> Plan:
         return Plan(reference, geometry, tube, circle, T, slack, attempt,
                     {"status": result["return_status"], "r_extra": r_extra, "friction_mu": geometry.friction_mu})
     raise NoFeasiblePlan(f"no valid plan on {geometry.name} after {MAX_ATTEMPTS} attempts: {last}")
+
+
+def plan_from_trajectory(course, t, x, u, yaw_ref, cfg, tube_radius=None, gap=None, variant=None) -> Plan:
+    """A Plan for the mid layer from a trajectory planned elsewhere, e.g. by trackC.batch with the team planner.
+
+    t (K+1,), x (K+1, 4) [px, py, vx, vy], u (K, 2) piecewise-constant accelerations (K+1 rows also accepted; the
+    last is dropped), yaw_ref (K+1,): the planner's result arrays (plan_trajectory's "t", "x", "u", "yaw_ref").
+    tube_radius: the tube the plan was inflated by; default the constant tube for the plan's duration. The mid layer
+    checks that its own tube never exceeds it. min_clearance is measured on the 0.02 s grid; a negative value means
+    the plan cuts the inflated constraints between samples, which the caller should treat as a planner problem.
+    The reference may ask for more acceleration than the QP's limits (A5 lets the planner use mu = 0.5); the QP then
+    tracks it as closely as its limits allow."""
+    geometry = load_course(course, gap=gap, variant=variant)
+    t, x, u = np.asarray(t, dtype=float), np.asarray(x, dtype=float), np.asarray(u, dtype=float)
+    if len(u) == len(t):                      # one acceleration per knot given: the last one is never used
+        u = u[:-1]
+    reference = PlannerReference(t, x, u, np.unwrap(np.asarray(yaw_ref, dtype=float)))
+    T = float(t[-1] - t[0])
+    tube = float(tube_radius) if tube_radius is not None else constant_tube_radius(T, cfg)
+    slack = clearance(reference, geometry, cfg.robot_radius + tube + cfg.heading_margin,
+                      circle_offsets=cfg.circle_offsets)
+    return Plan(reference, geometry, tube, cfg.robot_radius, T, slack, 0, {"status": "external", "r_extra": 0.0})

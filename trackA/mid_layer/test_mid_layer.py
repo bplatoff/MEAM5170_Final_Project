@@ -16,7 +16,7 @@ from trackA.mid_layer.controller import TubeMidLayer
 from trackA.mid_layer.feedback import lqr_acceleration, velocity_command, yaw_rate_command
 from trackA.mid_layer.nominal_qp import NominalQP
 from trackA.mid_layer.planner_adapter import (Plan, CourseGeometry, clearance, constant_tube_radius, load_course,
-                                              planner_friction)
+                                              plan_from_trajectory, planner_friction)
 from trackA.mid_layer.reference import PlannerReference, waypoint_yaw_reference, wrap_to_pi
 from trackA.mid_layer.tube import TubeTracker
 from trackC.course import Course
@@ -182,6 +182,27 @@ class TestAdapter(unittest.TestCase):
         for o in g.obstacles:
             x, y = o[:, 0], o[:, 1]
             self.assertGreater(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y), 0.0)
+
+    def test_swept_course_includes_the_mid_ramp_barrier(self):
+        mixed = Path(__file__).resolve().parents[2] / "trackC" / "courses" / "mixed_v1.yaml"
+        for gap in (0.8, 1.1):
+            g = load_course(mixed, gap=gap, variant="low")
+            self.assertEqual(len(g.obstacles), 5)                       # 4 posts + the barrier from mid_ramp_gap
+            barrier = max(g.obstacles, key=lambda o: o[:, 1].max() - o[:, 1].min())
+            self.assertAlmostEqual(barrier[:, 1].min(), 0.0)            # attached to the right wall (y = 0)
+            self.assertAlmostEqual(g.bounds[3] - barrier[:, 1].max(), gap)
+
+    def test_plan_from_an_external_trajectory(self):
+        r = straight_reference()
+        x = r.x + np.array([1.0, 1.5, 0.0, 0.0])                     # along the course centerline from the start
+        plan = plan_from_trajectory(COURSE, r.t, x, r.u, np.zeros(len(r.t)), CFG)
+        self.assertIsInstance(plan, Plan)
+        self.assertAlmostEqual(plan.T, r.t_end)
+        np.testing.assert_allclose(plan.reference.state(5.0)[:2], r.state(5.0)[:2] + [1.0, 1.5])
+        self.assertAlmostEqual(plan.tube_radius, constant_tube_radius(r.t_end, CFG))
+        self.assertEqual(len(plan.geometry.obstacles), 5)
+        same = plan_from_trajectory(COURSE, r.t, x, np.vstack((r.u, [[0.0, 0.0]])), np.zeros(len(r.t)), CFG)
+        np.testing.assert_allclose(same.reference.state(7.3), plan.reference.state(7.3))   # K+1 accelerations accepted
 
     def test_every_opening_fits_the_inflated_circle(self):
         self.assertGreater(1.7, 2 * (CFG.robot_radius + constant_tube_radius(60.0, CFG)))

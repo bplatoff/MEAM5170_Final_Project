@@ -9,6 +9,12 @@ Run from the repo root, inside the pixi env:
     python -m trackA.sim.run_midlayer --controller tube                     # viewer on
     python -m trackA.sim.run_midlayer --controller lqr --no-render --seed 3
     python -m trackA.sim.run_midlayer --controller tube --no-render --push worst
+    python -m trackA.sim.run_midlayer --course trackC/courses/mixed_v1.yaml --gap 1.1 --variant low --seed 0 \
+        --sampled-start --no-render                                         # stage 2 end to end (2.6)
+
+A swept course (one with a mid_ramp_gap, such as mixed_v1) is built for --gap and --variant with the friction draw of
+--seed, and written with its scene name under <log dir>/courses/, as trackC.batch does. --sampled-start spawns at
+trackC.start_pose.sample_start(course, seed) instead of the course start plus the seed's jitter.
 
 Logs go to data/run_midlayer/ (ignored by git).
 """
@@ -58,15 +64,51 @@ class PlannedPathFollower:
         return self.inner.update(pos_xy, yaw, dt)
 
 
-def ensure_scene(course_path):
-    """Install the course's MuJoCo scene if it is missing or out of date."""
+def prepare_course(course_path, gap=None, variant=None, friction_seed=None, out_dir="data/run_midlayer") -> str:
+    """Build and install the course's MuJoCo scene; return the course file every later step should use.
+
+    A plain course (no mid-ramp gap) is returned unchanged and built as before, so earlier runs keep their scene
+    names and results. A swept course goes through Track C's loader (barrier and gap patch for gap and variant,
+    friction classes drawn with friction_seed); the expanded course is written to out_dir/courses/ under the scene's
+    name, with the barrier and patch listed explicitly, so planner, runner and logs all see the same course."""
     import gym_quadruped
     from trackC.terrain_gen import build
     with open(course_path) as f:
-        xml, info = build(yaml.safe_load(f))
+        raw = yaml.safe_load(f)
+    swept = "mid_ramp_gap" in raw or gap is not None or variant is not None
+    xml, info = build(course_path if swept else raw, friction_seed if swept else None, gap=gap, variant=variant)
     target = Path(gym_quadruped.__file__).parent / "robot_model" / f"scene_{info['name']}.xml"
     if not target.exists() or target.read_text() != xml:
         target.write_text(xml)
+    if not swept:
+        return str(course_path)
+    cfg = {k: v for k, v in info["cfg"].items() if not k.startswith("_") and k != "mid_ramp_gap"}  # already expanded
+    cfg["name"] = info["name"]                     # run_waypoints loads the scene by this name
+    path = Path(out_dir) / "courses" / f"{info['name']}.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    return str(path)
+
+
+def ensure_scene(course_path):
+    """Install the course's MuJoCo scene if it is missing or out of date (plain courses; see prepare_course)."""
+    prepare_course(course_path)
+
+
+def midlayer_factory(plan, cfg=None, controller="tube"):
+    """follower_factory for trackA.sim.run_waypoints.run() that drives the robot with the mid layer on a given plan.
+
+    For trackC.batch's `robust` slot (decision C2): plan the job with the team planner, turn the result into a Plan
+    with trackA.mid_layer.planner_adapter.plan_from_trajectory, then call
+        run(course_file, start_pose=(x, y, yaw), follower_factory=midlayer_factory(plan), mpc_kind="perfoot",
+            mu_feet=[0.3] * 4, render=False, ...)
+    controller: "tube" (QP + LQR, the default), "lqr" (QP off) or "follower" (stage 1 PathFollower on the plan)."""
+    cfg = cfg if cfg is not None else MidLayerConfig()
+    cfg = replace(cfg, use_qp=controller == "tube")
+
+    def factory(spawn_xy, spawn_yaw):
+        return PlannedPathFollower(plan) if controller == "follower" else TubeMidLayer(plan, cfg)
+    return factory
 
 
 def cached_plan(course, spawn_xy, spawn_yaw, cfg, cache_dir=None):
@@ -140,7 +182,8 @@ def bare_clearance(log, geometry, cfg, every=25) -> float:
 
 def run_once(course=DEFAULT_COURSE, controller="tube", seed=None, push="none", conversion="lag_inverse", timeout=120.0,
              render=False, log_dir="data/run_midlayer", tag=None, plot=False, cfg=None, solver_dir=None,
-             push_accel=WORST_ACCEL, footprint=None, qp_start=None, plan_cache=None) -> dict:
+             push_accel=WORST_ACCEL, footprint=None, qp_start=None, plan_cache=None, gap=None, variant=None,
+             sampled_start=False) -> dict:
     if solver_dir:                  # a private acados build folder, so runs can go in parallel
         import controllers.centroidal_nmpc_nominal_1_4 as low_level
         Path(solver_dir).mkdir(parents=True, exist_ok=True)
@@ -151,7 +194,16 @@ def run_once(course=DEFAULT_COURSE, controller="tube", seed=None, push="none", c
     cfg = cfg if cfg is not None else MidLayerConfig()
     cfg = replace(cfg, conversion=conversion, use_qp=controller == "tube", footprint=footprint or cfg.footprint,
                   qp_start=qp_start or cfg.qp_start)
-    ensure_scene(course)
+    source = course
+    course = prepare_course(course, gap, variant, friction_seed=seed, out_dir=log_dir)
+    start_pose = None
+    if sampled_start:
+        from trackC.course_spec import load_course_cfg
+        from trackC.start_pose import sample_start
+        if seed is None:
+            raise ValueError("--sampled-start needs --seed (the start seed)")
+        pose = sample_start(load_course_cfg(course), seed)
+        start_pose = (pose.x, pose.y, pose.yaw)
     store = {}
 
     def factory(spawn_xy, spawn_yaw):
@@ -170,9 +222,14 @@ def run_once(course=DEFAULT_COURSE, controller="tube", seed=None, push="none", c
     tag = tag or f"{Path(course).stem}_{controller}_s{'x' if seed is None else seed}_{push}"
     base = dict(course=str(course), controller=controller, seed=seed, push=push, push_accel=push_accel if push != "none" else 0.0,
                 conversion=conversion, footprint=cfg.footprint, qp_start=cfg.qp_start if controller == "tube" else None)
+    if course != str(source):
+        base.update(course_source=str(source), gap=gap, variant=variant)
+    if start_pose is not None:
+        base.update(start_pose=list(start_pose))
     try:
         summary = run(course, timeout=timeout, render=render, log_dir=log_dir, plot=plot, mpc_kind="perfoot",
-                      mu_feet=[cfg.mu_lo] * 4, seed=seed, tag=tag, follower_factory=factory, push=push_now if push != "none" else None)
+                      mu_feet=[cfg.mu_lo] * 4, seed=seed, tag=tag, follower_factory=factory,
+                      push=push_now if push != "none" else None, start_pose=start_pose)
     except NoFeasiblePlan as err:
         return dict(base, outcome="no feasible plan", detail=str(err))
 
@@ -222,10 +279,15 @@ if __name__ == "__main__":
     ap.add_argument("--json", default=None, help="also write the result to this file")
     ap.add_argument("--solver-dir", default=None, help="private acados build folder (for parallel runs)")
     ap.add_argument("--plan-cache", default=None, help="folder of saved plans, shared by runs on the same seed")
+    ap.add_argument("--gap", type=float, default=None, help="mid-ramp gap of a swept course such as mixed_v1 [m]")
+    ap.add_argument("--variant", default=None, choices=("low", "high"), help="patch around the mid-ramp gap")
+    ap.add_argument("--sampled-start", action="store_true",
+                    help="spawn at trackC.start_pose.sample_start(course, seed) instead of the course start plus jitter")
     a = ap.parse_args()
     result = run_once(a.course, a.controller, a.seed, a.push, a.conversion, a.timeout, render=not a.no_render,
                       log_dir=a.log_dir, tag=a.tag, plot=a.plot, solver_dir=a.solver_dir,
                       push_accel=a.push_accel, footprint=a.footprint, qp_start=a.qp_start, plan_cache=a.plan_cache,
+                      gap=a.gap, variant=a.variant, sampled_start=a.sampled_start,
                       cfg=replace(MidLayerConfig(), v_cmd_max_lateral=a.v_lat_max) if a.v_lat_max else None)
     text = json.dumps(result, indent=1, default=float)
     print(text)
