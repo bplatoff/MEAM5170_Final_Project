@@ -51,6 +51,12 @@ JITTER_XY = 0.10                # [m]   spawn offset drawn uniformly in +-JITTER
 JITTER_YAW = np.deg2rad(15.0)   # [rad] spawn yaw drawn uniformly in +-JITTER_YAW (when seeded)
 
 
+# Lock file for acquire_build_lock. Not "meam5170_acados_build.lock": trackC/batch_sim.py locks that file itself and
+# then calls run(), and flock blocks on a second handle to the same file even within one process, so sharing the name
+# would make every batch job wait on itself forever. With two files the shim's lock just wraps this one.
+BUILD_LOCK_NAME = "meam5170_run_build.lock"
+
+
 def acquire_build_lock():
     """Let one process at a time write the scene and build the acados solvers, so runs can go in parallel.
 
@@ -58,7 +64,7 @@ def acquire_build_lock():
     """
     import fcntl
     import tempfile
-    handle = open(Path(tempfile.gettempdir()) / "meam5170_acados_build.lock", "w")
+    handle = open(Path(tempfile.gettempdir()) / BUILD_LOCK_NAME, "w")
     fcntl.flock(handle, fcntl.LOCK_EX)
     return handle
 
