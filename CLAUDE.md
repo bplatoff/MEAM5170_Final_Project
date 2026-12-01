@@ -64,7 +64,7 @@ python -m trackA.reference.test_path_follower
 python -m controllers.test_1_4_hooks
 python -m planning.test_planner --scenario multi --no-plot
 python -m unittest discover -s planning -t . -p "test_*.py"   # planner, footprint, tube (about 40 s)
-python -m unittest trackA.mid_layer.test_mid_layer            # mid layer (43 tests)
+python -m unittest trackA.mid_layer.test_mid_layer            # mid layer (48 tests)
 ```
 
 Setup details and the PR review procedure are in `SETUP.md`.
