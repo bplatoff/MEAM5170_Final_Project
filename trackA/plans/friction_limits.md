@@ -1,6 +1,6 @@
 # Friction limits: low-level pyramid and mid-layer limits
 
-*Nov 26, 2026. Runs done Nov 27 (see Results): the variant that met the criteria differs from the plan below (16 faces, no δ). Waiting on Jacob's choice before the PR. Owner: Jacob. Separate branch and PR, after the 2.4 merge and PR. Affects Austin (uphill rule, tube) and Ben (shared low-level controller).*
+*Nov 26, 2026. Runs done Nov 27 (see Results): the variant that met the criteria differs from the plan below (16 faces, no δ). Dec 1: Jacob chose 16 faces without δ, and Austin agreed to the uphill rule; decisions A3.5 and B4 revised in the same PR as the code (with task 2.6). Owner: Jacob. Affects Austin (uphill rule, tube) and Ben (shared low-level controller).*
 
 ## Why
 
@@ -12,7 +12,7 @@
 
 Numbers are for θ = 10°, μ_lo = 0.3, δ = 0.05.
 
-**Branch `trackA-friction-candidate` changes two rows of this plan**, following the Results below:
+**As merged, two rows of this plan changed**, following the Results below:
 - **Low-level pyramid:** 16 faces (at least 0.981·μ = 0.294 in every direction, 17 rows per leg).
 - **Slope friction polygon and uphill limit:** no δ. The radius is μ_lo·g·cos θ·cos(π/16) = 2.84 m/s², the uphill limit is 1.14 m/s², and the planner uses 0.11 g on the ramp.
 
@@ -108,7 +108,9 @@ The plan as written before the run:
 - **The real push is unknown,** so m is a fixed reserve like δ. It mainly affects measured start: the carried QP's limits rarely bind, and its LQR has no friction limit.
 - **Runs:** step 2's quick read, then the full pushed batch for measured start only, about 1 h.
 
-## Team decisions needed before the PR
+## Team decisions (settled Dec 1)
+
+Outcome: 16-face pyramid (B4 revised); uphill rule (μ_lo cos θ cos(π/16) − sin θ)·g with no δ (A3.5 revised, agreed with Austin); tube kept sized for μ_lo = 0.3 (no change). The notes below are what was asked before the runs.
 
 1. **Uphill rule (Austin).** Decision A3.5 and `docs/plan.md` set a_up ≤ (μ_lo cos θ − sin θ)·g, and Austin's TODO 8 adds it to the planner. This plan added δ, giving 0.67 m/s² at 10°, but the runs argue against it (Results, point 1). **Without δ, the rule stays A3.5**, apart from the 16-gon factor: μ_lo·g cos θ·cos(π/16) − g sin θ = 1.14 m/s² instead of 1.19, so the polygon never exceeds the circle. That factor is still a small change to a closed decision, so record it in the sheet and in `docs/decisions.md`. Both controllers should follow the same rule.
 2. **Tube size (Austin, task 2.2).** The tube assumes the low level delivers μ_lo = 0.3 in every direction. The tube is linear in the shortfall μ_plan − μ_lo, so sizing it for the pyramid's guarantee gives the following:

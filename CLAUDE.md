@@ -19,7 +19,7 @@ environment, data and learning).
    keeps the nominal trajectory instead), LQR feedback a_cmd = a_nom + K (x_meas − x_nom), converted to a velocity
    command that inverts the measured velocity lag (B3, revised Nov 26), plus yaw rate.
 3. **Low level**: Quadruped-PyMPC (`controllers/centroidal_nmpc_nominal_1_4.py` adds per-foot friction, wall
-   half-spaces and slope-aware cones). Friction cones use μ_lo per foot.
+   half-spaces and slope-aware cones). Friction cones use μ_lo per foot, as 16-face pyramids inside the true cone (B4).
 
 ## Fixed numbers and conventions
 

@@ -14,7 +14,7 @@
 | Mid layer | Tube MPC: QP from the measured state + LQR, lag-inverse velocity command (B3, revised) |
 | Low level | `perfoot` MPC, cones at μ_lo = 0.3, 16-face pyramid |
 | Pushes | None |
-| Code | `3fc042b` on `trackA-2-6-runs`, which is `trackA-2-6` plus the 16-face, no-δ friction variant. Its code matches `trackA-2-6-candidate` apart from comments |
+| Code | `3fc042b` on `trackA-2-6-runs`, which is `trackA-2-6` plus the 16-face, no-δ friction variant. Its code matches this branch apart from comments and the build-lock file name (PR #19), which does not affect the simulation |
 | Command | `bash trackA/results/stage2_26/run_stage2.sh <fixed copy of 3fc042b> <repo> 1.1 0 1 2` (runs `python -m trackA.sim.run_midlayer --course trackC/courses/mixed_v1.yaml --gap 1.1 --variant low/high --seed s --sampled-start --controller tube --timeout 150`) |
 | Logs | `data/stage2_26/20261127_043500/` (not in git). Table made with `python trackA/results/stage2_26/summarize.py <log folder> trackA/results/stage2_26/mixed_v1_g110` |
 

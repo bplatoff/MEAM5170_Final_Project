@@ -3,8 +3,8 @@
     python trackA/results/stage2_26/check_run_interface.py <out dir> shim|new|prior   # one mode per process, from the
     python trackA/results/stage2_26/check_run_interface.py <out dir> compare          # repo root (the shim patches run_waypoints)
 
-shim:  Ben's trackC.batch_sim.simulate, unmodified, except that its own build lock points at a private file: as
-       written it locks the same file run()'s acquire_build_lock() then locks again, so it waits on itself forever.
+shim:  Ben's trackC.batch_sim.simulate, unmodified (it patches spawn_with_jitter and make_waypoints, and holds its own
+       build lock around run(); run() locks a different file since PR #19, so the two don't deadlock).
 new:   run(start_pose=..., path=...), the new arguments, cones fixed at 0.3.
 prior: as new, plus friction_map=PriorFrictionMap() (mu_lo 0.3 everywhere, set per foot every step).
 Course flat_v1, start from sample_start(seed 0), straight path to the goal, path follower, perfoot MPC.
@@ -62,7 +62,6 @@ def main():
     course, pose, xy = setup(out)
     if mode == "shim":
         import trackC.batch_sim as batch_sim
-        batch_sim.BUILD_LOCK = out / "shim_private.lock"   # see the docstring: the shared file would deadlock
         job = dict(start_pose=dict(x=pose.x, y=pose.y, yaw=pose.yaw), plan_file=str(out / "path.npz"),
                    course_file=course, v_ref=V_REF, timeout=TIMEOUT, log_dir=str(out / "logs"), cone_mu=0.3, id="shim")
         summary = batch_sim.simulate(job)
