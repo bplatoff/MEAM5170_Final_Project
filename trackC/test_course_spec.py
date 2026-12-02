@@ -10,7 +10,8 @@ from trackC.course_spec import (FRICTION_CLASSES, FRICTION_SET, CourseSpecError,
                                 resolve_friction, scene_name)
 from trackC.friction_map import PriorFrictionMap, query
 from trackC.planner_env import planner_problem
-from trackC.start_pose import ROBUST_CIRCLE_CLEARANCE, check_start_and_goal, footprint_wall_clearance, sample_start
+from trackC.start_pose import (HEADING_ALLOWANCE, ROBUST_CIRCLE_CLEARANCE, ROBUST_TUBE_RADIUS, check_start_and_goal,
+                               footprint_wall_clearance, sample_start)
 from trackC.course import Course
 from trackC.terrain_gen import build
 
@@ -100,7 +101,7 @@ class Planner(unittest.TestCase):
         self.assertEqual(env.bounds, (0.0, p.course.x3, 0.0, 3.0))
         self.assertEqual(len(env.obstacles), len(p.cfg["obstacles"]))           # 4 posts + the barrier
         self.assertEqual(env.friction_mu, 0.5)
-        np.testing.assert_allclose(p.start_state, [0.8, 1.5, 0, 0])
+        np.testing.assert_allclose(p.start_state, [0.9, 1.5, 0, 0])
         np.testing.assert_allclose(p.goal_state, [10.91, 1.5, 0, 0])
         barrier = env.obstacles[-1]
         self.assertAlmostEqual(barrier[:, 1].max(), 3.0 - 0.8)                   # gap edge
@@ -134,17 +135,30 @@ class StartPose(unittest.TestCase):
         self.assertTrue(np.all(np.abs(counts - 500) < 100), counts)      # roughly uniform
 
     def test_robust_clearance_numbers(self):
-        self.assertAlmostEqual(ROBUST_CIRCLE_CLEARANCE, 0.194 + 0.05 + 0.263 + 0.0233, places=3)
+        self.assertAlmostEqual(ROBUST_CIRCLE_CLEARANCE, 0.194 + 0.05 + 0.373 + 0.0233, places=3)
         course = Course(load_course_cfg(MIXED)["course"])
-        # facing along x, the CoM needs 0.233 + 0.530 = 0.763 m to the end wall
-        self.assertAlmostEqual(footprint_wall_clearance(course, course.x3 - 0.7633, 1.5, 0.0), 0.0, places=3)
+        # facing along x, the CoM needs 0.233 + 0.640 = 0.873 m to the end wall
+        self.assertAlmostEqual(footprint_wall_clearance(course, course.x3 - 0.8733, 1.5, 0.0), 0.0, places=3)
+
+    def test_tube_matches_the_mid_layer(self):
+        """ROBUST_TUBE_RADIUS must cover the tube the robust planner actually inflates by (plan B, task 2.5)."""
+        try:
+            from trackA.mid_layer.config import MidLayerConfig
+            from trackA.mid_layer.planner_adapter import constant_tube_radius
+        except ImportError as err:                                     # planner stack not installed here
+            self.skipTest(f"trackA not importable: {err}")
+        cfg = MidLayerConfig()
+        tube = constant_tube_radius(60.0, cfg)
+        self.assertGreaterEqual(ROBUST_TUBE_RADIUS, tube)
+        self.assertLess(ROBUST_TUBE_RADIUS - tube, 0.005)
+        self.assertAlmostEqual(HEADING_ALLOWANCE, cfg.heading_margin, places=4)
 
     def test_bad_zone_or_goal_is_reported(self):
         cfg = load_course_cfg(MIXED)
         cfg["course"]["goal"] = [11.3, 1.5]                            # too close to the end wall for the tube
         self.assertTrue(any("goal" in e for e in check_start_and_goal(cfg, Course(cfg["course"]))))
         cfg = load_course_cfg(MIXED)
-        cfg["course"]["start_zone"]["x"] = [0.8, 2.0]                  # runs into the gateway
+        cfg["course"]["start_zone"]["x"] = [0.9, 2.0]                  # runs into the gateway
         self.assertTrue(any("obstacle" in e for e in check_start_and_goal(cfg, Course(cfg["course"]))))
 
 

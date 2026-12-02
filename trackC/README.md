@@ -95,9 +95,9 @@ downward ray grid over the whole course hits a terrain tile at the correct heigh
    `<course>_g<gap>_<variant>[_s<seed>]`. `planner_env.planner_problem` gives the planner the same obstacles.
 5c. **Start zone and robust footprint room (decision A1.1, `start_pose.py`).** Each course has a `start_zone`;
    `sample_start(cfg, seed)` draws x, y and yaw uniformly from it, with its own seed. The build checks that every
-   pose in the zone, and the goal at any heading within 15°, leaves each footprint circle 0.53 m from the walls
-   (radius 0.194 + margin 0.05 + tube 0.263 + heading 0.023). Facing along x, that puts the CoM at least 0.763 m
-   from the back and end walls. Goals sit 1.0 m from the end wall (x = 10.91 on the ramp courses, 11.0 on flat_v1). `robust_planning: false` skips this for
+   pose in the zone, and the goal at any heading within 15°, leaves each footprint circle 0.64 m from the walls
+   (radius 0.194 + margin 0.05 + plan B tube 0.373 + heading 0.023). Facing along x, that puts the CoM at least
+   0.873 m from the back and end walls, so start zones begin at x = 0.9 m. Goals sit 1.0 m from the end wall (x = 10.91 on the ramp courses, 11.0 on flat_v1). `robust_planning: false` skips this for
    legacy layouts (`debug_v03`).
 6. **Logger fix: force ratio in the surface frame.** v1 computed |f_xy| / f_z, which is only right on flat
    ground. On the ramp, friction acts along the surface, so v2 splits each foot force into the part along the
@@ -146,7 +146,7 @@ Controllers available now:
 | Name | Plan | Low level | Notes |
 |---|---|---|---|
 | `nominal` | No tube | Per-foot MPC, cones 0.5, path follower at 0.4 m/s | Stage 1 baseline |
-| `robust_follower` | Full tube (0.263 + 0.023 m) | Per-foot MPC, cones at mu_lo = 0.3, path follower at 0.2 m/s | Interim robust: no tube feedback |
+| `robust_follower` | Full tube (0.373 + 0.023 m) | Per-foot MPC, cones at mu_lo = 0.3, path follower at 0.2 m/s | Interim robust: no tube feedback |
 | `robust` | Jacob's `planner_adapter`, inflated by its own tube | Mid-layer tube MPC (QP + LQR) on per-foot MPC, cones at mu_lo = 0.3 | Planned inside the job from the spawn pose; settings as `run_midlayer --controller tube` |
 
 `learned` (3.3) and `oracle` are listed but refused until their pieces land. `batch_sim.py` runs one job: it calls
