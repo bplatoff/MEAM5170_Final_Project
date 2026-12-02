@@ -236,6 +236,21 @@ def prepare(run_dir: Path, a) -> list:
     return jobs
 
 
+INTERRUPTED = (-2, 130, -15, 143)          # return codes of a job stopped by Ctrl-C (SIGINT) or SIGTERM
+
+
+def interrupted_by_hand(result_file: Path) -> bool:
+    """A 'crashed' result that an older version wrote for a job stopped with Ctrl-C (its log ends in KeyboardInterrupt)."""
+    try:
+        r = json.loads(result_file.read_text())
+    except (OSError, ValueError):
+        return False
+    if r.get("outcome") != "crashed" or not str(r.get("error", "")).startswith("no result written"):
+        return False
+    out = result_file.parent.parent / "stdout" / f"{result_file.stem}.txt"
+    return out.exists() and "KeyboardInterrupt" in out.read_text(errors="replace")[-4000:]
+
+
 def run_one(job: dict, run_dir: Path, wall_timeout: float) -> str:
     result_file = Path(job["result_file"])
     if job.get("follower", "path") == "path" and job["plan_file"] is None:   # no route: nothing to simulate
@@ -246,8 +261,11 @@ def run_one(job: dict, run_dir: Path, wall_timeout: float) -> str:
         return r["outcome"]
     with open(run_dir / "stdout" / f"{job['id']}.txt", "w") as out:
         try:
-            subprocess.run([sys.executable, "-m", "trackC.batch_sim", str(run_dir / "jobs" / f"{job['id']}.json")],
-                           cwd=REPO, stdout=out, stderr=subprocess.STDOUT, timeout=wall_timeout)
+            proc = subprocess.run([sys.executable, "-m", "trackC.batch_sim",
+                                   str(run_dir / "jobs" / f"{job['id']}.json")],
+                                  cwd=REPO, stdout=out, stderr=subprocess.STDOUT, timeout=wall_timeout)
+            if proc.returncode in INTERRUPTED and not result_file.exists():
+                return "interrupted"                               # Ctrl-C: no result, so --resume runs it again
         except subprocess.TimeoutExpired:
             pass
     if not result_file.exists():
@@ -265,6 +283,9 @@ def progress(total: int, desc: str):
 
 
 def run_all(jobs, run_dir: Path, workers: int, wall_timeout: float):
+    for j in jobs:                                             # results of runs stopped by hand are not results
+        if Path(j["result_file"]).exists() and interrupted_by_hand(Path(j["result_file"])):
+            Path(j["result_file"]).unlink()
     todo = [j for j in jobs if not Path(j["result_file"]).exists()]
     print(f"running {len(todo)} of {len(jobs)} jobs with {workers} worker(s); "
           f"each job's output goes to {run_dir / 'stdout'}")
@@ -273,6 +294,8 @@ def run_all(jobs, run_dir: Path, workers: int, wall_timeout: float):
         futs = {pool.submit(run_one, j, run_dir, wall_timeout): j for j in todo}
         for fut in as_completed(futs):
             outcome = fut.result()
+            if outcome == "interrupted":
+                continue
             counts[outcome] = counts.get(outcome, 0) + 1
             bar.write(f"  {futs[fut]['id']}: {outcome}")
             bar.set_postfix_str(" ".join(f"{k} {v}" for k, v in sorted(counts.items())), refresh=False)
