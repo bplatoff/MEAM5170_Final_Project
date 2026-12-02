@@ -100,6 +100,19 @@ class Clearance(unittest.TestCase):
         self.assertAlmostEqual(m["body_clearance"], 2.4 - (1.5 + 0.155), places=6)
 
 
+class Openings(unittest.TestCase):
+    def test_narrowest_opening_of_gateway_and_barrier(self):
+        from types import SimpleNamespace
+        from trackC.batch_sim import narrowest_opening
+        box = lambda x0, x1, y0, y1: np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], float)  # noqa: E731
+        geometry = SimpleNamespace(bounds=(0.0, 12.0, 0.0, 3.0), obstacles=[
+            box(2.4, 2.6, 0.0, 0.825), box(2.4, 2.6, 2.175, 3.0),            # gateway, 1.35 m open in the middle
+            box(5.8, 6.1, 0.0, 1.8)])                                       # barrier, 1.2 m gap to the left wall
+        width, x = narrowest_opening(geometry)
+        self.assertAlmostEqual(width, 1.2)
+        self.assertAlmostEqual(x, 5.95)
+
+
 class Tube(unittest.TestCase):
     def test_tube_use_from_the_mid_layer_channels(self):
         n = 1000                                                               # 2 s at 2 ms

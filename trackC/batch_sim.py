@@ -53,6 +53,40 @@ def save_plan(plan, cfg, path: Path):
              r_extra=plan.info.get("r_extra", 0.0), min_clearance=plan.min_clearance)
 
 
+def narrowest_opening(geometry):
+    """(width, x) of the narrowest row of obstacles, by the widest free interval across each row (rows grouped by
+    obstacle x, as planner_adapter.corridor_seed does)."""
+    rows = {}
+    for o in geometry.obstacles:
+        rows.setdefault(round(float(o[:, 0].mean()), 2), []).append(o)
+    y_lo, y_hi = geometry.bounds[2], geometry.bounds[3]
+    best = (np.inf, None)
+    for x, members in rows.items():
+        edge, widest = y_lo, 0.0
+        for a, b in sorted((o[:, 1].min(), o[:, 1].max()) for o in members):
+            widest = max(widest, a - edge)
+            edge = max(edge, b)
+        widest = max(widest, y_hi - edge)
+        best = min(best, (float(widest), x))
+    return best
+
+
+def footprint_check(course_file, cfg):
+    """Reason the robust footprint cannot pass the course, or None. Each footprint circle must clear both sides of an
+    opening by radius + safety margin + tube + heading margin, so an opening narrower than twice that has no plan.
+    Checked before planning because the planner does not give up quickly there: A* fails, the corridor warm start
+    takes over, and IPOPT can run for more than half an hour on a problem with no solution."""
+    from trackA.mid_layer.planner_adapter import constant_tube_radius, load_course
+    tube = constant_tube_radius(60.0, cfg)
+    need = 2.0 * (cfg.robot_radius + tube + cfg.heading_margin)    # robot_radius includes the safety margin
+    width, x = narrowest_opening(load_course(course_file))
+    if width < need:
+        return (f"opening at x = {x:.2f} m is {width:.3f} m wide; the robust footprint needs {need:.3f} m "
+                f"(2 x (circle with margin {cfg.robot_radius:.3f} + tube {tube:.3f} + heading "
+                f"{cfg.heading_margin:.3f})); not planned")
+    return None
+
+
 def simulate_midlayer(job: dict):
     from trackA.mid_layer.config import MidLayerConfig
     from trackA.mid_layer.controller import TubeMidLayer
@@ -60,6 +94,9 @@ def simulate_midlayer(job: dict):
     from trackA.sim.run_waypoints import run
 
     cfg = replace(MidLayerConfig(), use_qp=True)          # run_midlayer --controller tube, everything else default
+    reason = footprint_check(job["course_file"], cfg)
+    if reason:
+        return None, dict(plan_failure=reason)
     store = {}
 
     def factory(spawn_xy, spawn_yaw):
