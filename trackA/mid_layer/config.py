@@ -16,7 +16,7 @@ class MidLayerConfig:
     mu_lo: float = 0.3
     delta: float = 0.05
     gravity: float = 9.81
-    r0: float = 0.0                 # residual disturbance in P-norm units; 0 until task 2.5 calibrates it
+    r0: float = 0.21                # Task 2.5 residual disturbance allowance in P-norm units
 
     # Timing [s]. Both periods must be whole multiples of the simulation step.
     dt_fb: float = 0.02             # LQR, yaw and command update; must match the error model's dt
@@ -45,13 +45,12 @@ class MidLayerConfig:
     k_yaw: float = 1.5              # [1/s] yaw gain, same as PathFollower
 
     # Response of Quadruped-PyMPC to a velocity command, v_dot = (k v_cmd - v) / tau, in the body frame.
-    # Measured by trackA/sim/step_test.py (trackA/results/step_test/summary.md). The lateral gain grows with speed,
-    # from 0.62 at 0.1 m/s to 0.77 at 0.3 m/s; this is its median.
-    tau_forward: float = 0.085
-    k_forward: float = 0.885
-    k_forward_ramp: float = 0.62    # on the 10 deg ramp with cones at 0.3
-    tau_lateral: float = 0.10
-    k_lateral: float = 0.707
+    # Linear velocity coefficients use the Task 2.5 refit (trackA/results/task25/summary.md).
+    tau_forward: float = 0.2003193736981653
+    k_forward: float = 0.8210025935122667
+    k_forward_ramp: float = 0.5378087343674192
+    tau_lateral: float = 0.3444636989155433
+    k_lateral: float = 0.8679286431838051
     k_yaw_rate: float = 0.867
     conversion: str = "lag_inverse" # "lag_inverse" or "b3" (v_cmd = v_meas + dt * a_cmd)
 

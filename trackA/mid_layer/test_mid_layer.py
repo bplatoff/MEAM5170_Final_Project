@@ -21,9 +21,14 @@ from trackA.mid_layer.reference import PlannerReference, waypoint_yaw_reference,
 from trackA.mid_layer.tube import TubeTracker
 from trackC.course import Course
 
-CFG = MidLayerConfig(footprint="single_circle", qp_start="carried")     # the committed baseline
-THREE = MidLayerConfig(footprint="three_circle", qp_start="carried")
-MEASURED = MidLayerConfig(footprint="three_circle", qp_start="measured")
+# Keep the Task 2.4 geometry, tube and synthetic push fixtures reproducible.
+CFG = MidLayerConfig(
+    footprint="single_circle", qp_start="carried", r0=0.0,
+    tau_forward=0.085, k_forward=0.885, k_forward_ramp=0.62,
+    tau_lateral=0.10, k_lateral=0.707,
+)
+THREE = replace(CFG, footprint="three_circle")
+MEASURED = replace(THREE, qp_start="measured")
 COURSE = Path(__file__).resolve().parents[1] / "courses" / "midlayer_test_v1.yaml"
 
 
@@ -131,7 +136,7 @@ class TestFeedback(unittest.TestCase):
 
     def test_b3_conversion(self):
         cmd, _ = velocity_command([0.2, 0.0], [1.0, 0.0], 0.3, replace(CFG, conversion="b3"))
-        np.testing.assert_allclose(cmd, [0.2 + CFG.dt_fb, 0.0])
+        np.testing.assert_allclose(cmd, [0.2 + CFG.dt_fb, 0.0], atol=1e-12)
 
     def test_command_is_clipped(self):
         cmd, clipped = velocity_command([0.0, 0.0], [100.0, 0.0], 0.0, CFG)
@@ -456,6 +461,14 @@ class TestClosedLoop(unittest.TestCase):
             p = p + c * v + (dt - c) * gain * cmd[:2] + 0.5 * d * dt * dt
             v = a * v + (1 - a) * gain * cmd[:2] + d * dt
         return reached, worst, tube, mid
+
+    def test_calibrated_defaults_track_without_a_push(self):
+        reached, worst, tube, mid = self.simulate(MidLayerConfig(), push=0.0)
+        self.assertTrue(reached)
+        self.assertAlmostEqual(tube, 0.372855, places=6)
+        self.assertLess(worst, tube)
+        self.assertEqual(mid.counters["qp_fallbacks"], 0)
+        self.assertEqual(mid.counters["tube_violations"], 0)
 
     def test_lqr_only_stays_in_the_tube(self):
         reached, worst, tube, mid = self.simulate(replace(CFG, use_qp=False))
