@@ -177,11 +177,10 @@ class NominalQP:
                 row += 1
 
         self.r_fric = row                                       # d . a_k <= R cos(pi/16) - d . [g sin(theta), 0]
-        if self.measured:                                       # friction on a slope: uphill and sideways share it
-            for k in range(N):
-                for th in angles:
-                    add(row, self._iu(k), np.cos(th)), add(row, self._iu(k) + 1, np.sin(th))
-                    row += 1
+        for k in range(N):                                      # friction on a slope: uphill and sideways share it
+            for th in angles:
+                add(row, self._iu(k), np.cos(th)), add(row, self._iu(k) + 1, np.sin(th))
+                row += 1
 
         self.r_turn = row                                       # n_k . a_k
         self.turn_idx = []
@@ -272,22 +271,22 @@ class NominalQP:
         slope_theta = np.zeros(N)
         for k in range(N):                                      # uphill limit (the course climbs in +x)
             theta = self.slope_at(float(x_ref[k, 0]))
-            if self.measured:                                   # the robot may be away from the reference
-                theta = max(theta, self.slope_at(float(prev_xy[k, 0])))
+            # Either nominal may depart from the reference, including at the ramp boundary.
+            theta = max(theta, self.slope_at(float(prev_xy[k, 0])))
+            if k == 0:
+                theta = max(theta, self.slope_at(float(x0[0])))
             if theta > 0.0:
                 ubx[self._iu(k)] = cfg.uphill_limit(theta)
                 slope_theta[k] = theta
 
         lba, uba = -INF * np.ones(self.nc), INF * np.ones(self.nc)
-        if self.measured:
-            # The uphill and turn limits each assume the other direction uses no friction. On a slope this polygon
-            # couples them: ||(a_x + g sin(theta), a_y)|| <= R = mu_lo g cos(theta), with the corners on
-            # the circle (faces at R cos(pi/16)). Its +x face is the uphill limit.
-            d_x = np.cos(np.arange(N_DIRS) * 2 * np.pi / N_DIRS)
-            for k in np.flatnonzero(slope_theta > 0.0):
-                grav, th = cfg.gravity, slope_theta[k]
-                r = self.r_fric + N_DIRS * k
-                uba[r:r + N_DIRS] = cfg.slope_friction_radius(th) * INSCRIBED - d_x * grav * np.sin(th)
+        # The uphill and turn limits each assume the other direction uses no friction. On a slope this polygon
+        # couples them in both modes: ||(a_x + g sin(theta), a_y)|| <= mu_plan g cos(theta).
+        d_x = np.cos(np.arange(N_DIRS) * 2 * np.pi / N_DIRS)
+        for k in np.flatnonzero(slope_theta > 0.0):
+            grav, th = cfg.gravity, slope_theta[k]
+            r = self.r_fric + N_DIRS * k
+            uba[r:r + N_DIRS] = cfg.slope_friction_radius(th) * INSCRIBED - d_x * grav * np.sin(th)
         lba[self.r_dyn:self.r_dyn + 4 * N] = 0.0
         uba[self.r_dyn:self.r_dyn + 4 * N] = 0.0
         b0 = self.A @ x0
