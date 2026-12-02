@@ -9,7 +9,7 @@ import numpy as np
 from trackC.batch import CONTROLLERS, build_jobs, parse_gaps
 from trackC.course import Course
 from trackC.course_spec import load_course_cfg
-from trackC.metrics import CIRCLE_RADIUS, PLAN_SAFETY_MARGIN, run_metrics, slip_windows
+from trackC.metrics import CIRCLE_RADIUS, PLAN_SAFETY_MARGIN, run_metrics, slip_windows, tube_metrics
 
 FLAT = "trackC/courses/flat_v1.yaml"
 RAMP = "trackC/courses/ramp_mu03_v1.yaml"
@@ -54,7 +54,15 @@ class Matrix(unittest.TestCase):
 
     def test_unavailable_controller_is_refused(self):
         with self.assertRaises(SystemExit):
-            build_jobs(["robust"], [None], [None], [0])
+            build_jobs(["learned"], [None], [None], [0])
+
+    def test_robust_runs_the_mid_layer_at_mu_lo(self):
+        (job,) = build_jobs(["robust"], ["low"], [1.35], [0])
+        self.assertEqual(job["follower"], "midlayer")
+        self.assertEqual(job["cone_mu"], 0.3)
+        self.assertIsNone(job["tube_margin"])                                  # set by the mid layer's own plan
+        self.assertEqual({j["follower"] for j in build_jobs(["nominal", "robust_follower"], [None], [None], [0])},
+                         {"path"})
 
 
 class Outcome(unittest.TestCase):
@@ -90,6 +98,25 @@ class Clearance(unittest.TestCase):
         cfg["obstacles"] = [{"id": "post", "center": [5.0, 2.5], "size": [0.2, 0.2], "height": 0.4}]
         m = run_metrics(fake_log(x=(2.0, 6.0), y=1.5), cfg, JOB)               # post edge at y = 2.4
         self.assertAlmostEqual(m["body_clearance"], 2.4 - (1.5 + 0.155), places=6)
+
+
+class Tube(unittest.TestCase):
+    def test_tube_use_from_the_mid_layer_channels(self):
+        n = 1000                                                               # 2 s at 2 ms
+        log = fake_log(n=n)
+        ref = np.full(n, 0.05)
+        ref[600:700] = 0.30                                                    # 0.2 s outside a 0.25 m tube
+        log.update(mid_ref_error=ref, mid_pos_error=np.full(n, 0.02), mid_tube_radius=np.full(n, 0.04),
+                   mid_tube_alpha=np.ones(n), mid_tube_violation=np.zeros(n, bool))
+        m = tube_metrics(log, 0.25)
+        self.assertAlmostEqual(m["ref_tube_used_median"], 0.2)
+        self.assertAlmostEqual(m["ref_tube_used_max"], 1.2)
+        self.assertAlmostEqual(m["time_outside_tube"], 0.2, places=6)
+        self.assertAlmostEqual(m["pos_over_radius_max"], 0.5)
+        self.assertEqual(m["tube_violations"], 0)
+
+    def test_path_follower_logs_have_no_tube_metrics(self):
+        self.assertEqual(tube_metrics(fake_log(), 0.25), {})
 
 
 class Slips(unittest.TestCase):

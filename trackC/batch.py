@@ -10,10 +10,14 @@ values and the start pose, from separate generators (A1.1); every controller get
 identical terrain and starts. Steps:
 
   1. scenes   build each (gap, variant, seed) scene once, in this process, and install it only if it changed
-  2. plans    plan each (planning profile, gap, seed) once, in parallel: footprint and start yaw per A2.3 and
-              Austin's config_for_initial_yaw, inflated by the controller's tube. No route -> "no feasible plan"
-  3. runs     one process per job (trackC.batch_sim), a few at a time; each writes results/<job>.json
-  4. summary  runs.csv, summary.csv / summary.md by controller x variant x gap, two plots (A3.5)
+  2. plans    path controllers (nominal, robust_follower): plan each (planning profile, gap, seed) once, in
+              parallel: footprint and start yaw per A2.3 and Austin's config_for_initial_yaw, inflated by the
+              controller's tube. No route -> "no feasible plan". The mid-layer controller (robust) plans inside its
+              own job with Jacob's planner_adapter, as his stage 2 runs do.
+  3. runs     one process per job (trackC.batch_sim), a few at a time; each writes results/<job>.json. A progress
+              bar at the bottom of the terminal shows jobs done, outcome counts and time left.
+  4. summary  runs.csv, summary.csv / summary.md by controller x variant x gap, two plots (A3.5) and the poster
+              outcome figure (poster_outcomes.png)
 
 Run folders hold logs and are ignored by git (data/). Small summaries can be copied into the repo with --publish (C4).
 """
@@ -24,6 +28,7 @@ import json
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -41,16 +46,20 @@ REPO = Path(__file__).resolve().parents[1]
 
 # Controllers. `available: False` ones are listed so the matrix and summaries already know them; they raise a clear
 # error until their pieces land. cone_mu is the friction every foot's MPC cone uses; tube_margin inflates the plan.
+# follower "path": PathFollower on a path planned in step 2. "midlayer": the tube mid layer, planned in its job.
 CONTROLLERS = {
     "nominal": dict(
-        available=True, cone_mu=MU_NOMINAL, tube_margin=0.0, v_ref=0.4,
+        available=True, follower="path", cone_mu=MU_NOMINAL, tube_margin=0.0, v_ref=0.4,
         note="stage 1: per-foot MPC with cones at 0.5, path follower on a plan with no tube"),
     "robust_follower": dict(
-        available=True, cone_mu=PriorFrictionMap().mu_lo, tube_margin=ROBUST_TUBE_RADIUS + HEADING_ALLOWANCE,
-        v_ref=0.2,
+        available=True, follower="path", cone_mu=PriorFrictionMap().mu_lo,
+        tube_margin=ROBUST_TUBE_RADIUS + HEADING_ALLOWANCE, v_ref=0.2,
         note="interim robust: plan inflated by the full tube, cones at mu_lo = 0.3, path follower. Stands in for "
              "'robust' until the mid layer is merged; it has no tube feedback"),
-    "robust": dict(available=False, needs="the mid-layer tube MPC (task 2.4, branch trackA-2-4) in run()"),
+    "robust": dict(
+        available=True, follower="midlayer", cone_mu=PriorFrictionMap().mu_lo, tube_margin=None, v_ref=None,
+        note="mid-layer tube MPC (QP + LQR) with cones at mu_lo = 0.3, on a plan from Jacob's planner_adapter "
+             "inflated by its own tube; settings as trackA.sim.run_midlayer --controller tube"),
     "learned": dict(available=False, needs="the certificate layer's friction map (task 3.3)"),
     "oracle": dict(available=False, needs="per-foot true friction in run() (Jacob's run() interface)"),
 }
@@ -86,8 +95,8 @@ def build_jobs(controllers, variants, gaps, seeds) -> list:
                     gid = "nogap" if gap is None else f"g{gap:.2f}"
                     vid = variant or "file"
                     jobs.append(dict(id=f"{ctrl}_{vid}_{gid}_s{seed:03d}", controller=ctrl, variant=variant, gap=gap,
-                                     seed=seed, cone_mu=spec["cone_mu"], tube_margin=spec["tube_margin"],
-                                     v_ref=spec["v_ref"]))
+                                     seed=seed, follower=spec["follower"], cone_mu=spec["cone_mu"],
+                                     tube_margin=spec["tube_margin"], v_ref=spec["v_ref"]))
     return jobs
 
 
@@ -104,8 +113,35 @@ def ensure_scene(course_path, variant, gap, seed) -> dict:
     return info
 
 
+@contextmanager
+def output_to(path):
+    """Send this process's stdout and stderr (including IPOPT's, which prints from C) to a file."""
+    import os
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1), os.dup(2)
+    with open(path, "w") as f:
+        os.dup2(f.fileno(), 1)
+        os.dup2(f.fileno(), 2)
+        try:
+            yield
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            os.close(saved[0])
+            os.close(saved[1])
+
+
 def plan_job(args):
-    """Plan one (profile, gap, seed). Returns (key, path xy or None, info)."""
+    """Plan one (profile, gap, seed) in a pool worker; the solver's output goes to <plan file>.log."""
+    with output_to(Path(args[-1]).with_suffix(".log")):
+        return _plan_job(args)
+
+
+def _plan_job(args):
+    """Returns (key, path xy or None, info)."""
     key, course_path, variant, gap, seed, tube_margin, plan_file = args
     from planning.direct_collocation import plan_trajectory
     from planning.start_yaw_config import config_for_initial_yaw
@@ -162,25 +198,33 @@ def prepare(run_dir: Path, a) -> list:
                 cfg["name"] = info["name"]                         # run_waypoints loads the scene by this name
                 scenes[(v, g, s)] = cfg
 
-    print("planning")
     plans, tasks = {}, {}
     for j in jobs:
+        if j["follower"] != "path":
+            continue
         key = (j["tube_margin"], j["gap"], j["seed"])              # the friction variant does not change the plan
         if key not in tasks:
             gid = "nogap" if j["gap"] is None else f"g{j['gap']:.2f}"
             plan_file = run_dir / "plans" / f"tube{j['tube_margin']:.3f}_{gid}_s{j['seed']:03d}.npz"
             tasks[key] = (key, course_path, j["variant"], j["gap"], j["seed"], j["tube_margin"], str(plan_file))
-    with ProcessPoolExecutor(max_workers=a.workers) as pool:
-        for fut in as_completed([pool.submit(plan_job, t) for t in tasks.values()]):
-            key, plan_file, info = fut.result()
-            plans[key] = (plan_file, info)
-            print(f"  plan tube {key[0]:.3f} gap {key[1]} seed {key[2]}: "
-                  f"{'ok' if plan_file else 'no route'} ({info['seconds']:.0f} s)", flush=True)
+    if tasks:
+        print(f"planning {len(tasks)} path(s)")
+        with ProcessPoolExecutor(max_workers=a.workers) as pool, progress(len(tasks), "plans") as bar:
+            for fut in as_completed([pool.submit(plan_job, t) for t in tasks.values()]):
+                key, plan_file, info = fut.result()
+                plans[key] = (plan_file, info)
+                bar.write(f"  plan tube {key[0]:.3f} gap {key[1]} seed {key[2]}: "
+                          f"{'ok' if plan_file else 'no route'} ({info['seconds']:.0f} s)")
+                bar.update(1)
 
     for j in jobs:
         cfg = scenes[(j["variant"], j["gap"], j["seed"])]
         pose = sample_start(cfg, j["seed"])
-        plan_file, plan_info = plans[(j["tube_margin"], j["gap"], j["seed"])]
+        if j["follower"] == "path":
+            plan_file, plan_info = plans[(j["tube_margin"], j["gap"], j["seed"])]
+        else:                                                      # planned inside the job (batch_sim)
+            plan_file, plan_info = None, dict(planner="trackA.mid_layer.planner_adapter, in the job")
+            j["plan_out"] = str(run_dir / "plans" / f"{j['id']}.npz")
         course_cfg = dict(cfg)
         course_cfg["course"] = dict(cfg["course"], start=[pose.x, pose.y])
         course_file = run_dir / "courses" / f"{j['id']}.yaml"
@@ -192,9 +236,24 @@ def prepare(run_dir: Path, a) -> list:
     return jobs
 
 
+INTERRUPTED = (-2, 130, -15, 143)          # return codes of a job stopped by Ctrl-C (SIGINT) or SIGTERM
+
+
+def interrupted_by_hand(result_file: Path) -> bool:
+    """A 'crashed' result that an older version wrote for a job stopped with Ctrl-C (its log ends in KeyboardInterrupt)."""
+    try:
+        r = json.loads(result_file.read_text())
+    except (OSError, ValueError):
+        return False
+    if r.get("outcome") != "crashed" or not str(r.get("error", "")).startswith("no result written"):
+        return False
+    out = result_file.parent.parent / "stdout" / f"{result_file.stem}.txt"
+    return out.exists() and "KeyboardInterrupt" in out.read_text(errors="replace")[-4000:]
+
+
 def run_one(job: dict, run_dir: Path, wall_timeout: float) -> str:
     result_file = Path(job["result_file"])
-    if job["plan_file"] is None:                                   # no route: nothing to simulate
+    if job.get("follower", "path") == "path" and job["plan_file"] is None:   # no route: nothing to simulate
         r = no_plan_metrics(job["plan_info"]["reason"])
         r.update({k: job[k] for k in ("id", "controller", "variant", "gap", "seed", "cone_mu", "tube_margin")})
         r["start_pose"] = job["start_pose"]
@@ -202,8 +261,11 @@ def run_one(job: dict, run_dir: Path, wall_timeout: float) -> str:
         return r["outcome"]
     with open(run_dir / "stdout" / f"{job['id']}.txt", "w") as out:
         try:
-            subprocess.run([sys.executable, "-m", "trackC.batch_sim", str(run_dir / "jobs" / f"{job['id']}.json")],
-                           cwd=REPO, stdout=out, stderr=subprocess.STDOUT, timeout=wall_timeout)
+            proc = subprocess.run([sys.executable, "-m", "trackC.batch_sim",
+                                   str(run_dir / "jobs" / f"{job['id']}.json")],
+                                  cwd=REPO, stdout=out, stderr=subprocess.STDOUT, timeout=wall_timeout)
+            if proc.returncode in INTERRUPTED and not result_file.exists():
+                return "interrupted"                               # Ctrl-C: no result, so --resume runs it again
         except subprocess.TimeoutExpired:
             pass
     if not result_file.exists():
@@ -213,27 +275,49 @@ def run_one(job: dict, run_dir: Path, wall_timeout: float) -> str:
     return json.loads(result_file.read_text())["outcome"]
 
 
+def progress(total: int, desc: str):
+    """A progress bar that stays on the bottom line of the terminal; bar.write() prints above it."""
+    from tqdm import tqdm
+    return tqdm(total=total, desc=desc, unit="job", dynamic_ncols=True, smoothing=0.1,
+                bar_format="{desc}: {n_fmt}/{total_fmt} |{bar}| {elapsed} elapsed, ~{remaining} left {postfix}")
+
+
 def run_all(jobs, run_dir: Path, workers: int, wall_timeout: float):
+    for j in jobs:                                             # results of runs stopped by hand are not results
+        if Path(j["result_file"]).exists() and interrupted_by_hand(Path(j["result_file"])):
+            Path(j["result_file"]).unlink()
     todo = [j for j in jobs if not Path(j["result_file"]).exists()]
-    print(f"running {len(todo)} of {len(jobs)} jobs with {workers} worker(s)")
-    t0 = time.time()
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    print(f"running {len(todo)} of {len(jobs)} jobs with {workers} worker(s); "
+          f"each job's output goes to {run_dir / 'stdout'}")
+    counts = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool, progress(len(todo), "runs") as bar:
         futs = {pool.submit(run_one, j, run_dir, wall_timeout): j for j in todo}
-        for k, fut in enumerate(as_completed(futs), 1):
-            print(f"  [{k}/{len(todo)}] {futs[fut]['id']}: {fut.result()} ({time.time() - t0:.0f} s elapsed)",
-                  flush=True)
+        for fut in as_completed(futs):
+            outcome = fut.result()
+            if outcome == "interrupted":
+                continue
+            counts[outcome] = counts.get(outcome, 0) + 1
+            bar.write(f"  {futs[fut]['id']}: {outcome}")
+            bar.set_postfix_str(" ".join(f"{k} {v}" for k, v in sorted(counts.items())), refresh=False)
+            bar.update(1)
 
 
 # ---------------------------------------------------------------- summary
 ROW_KEYS = ("id", "controller", "variant", "gap", "seed", "outcome", "reached_goal", "time_to_goal", "ramp_time",
             "collision_steps", "body_clearance", "circle_slack", "tube_used", "slips", "slip_ratio_median",
-            "limit_fraction", "sim_time", "plan_failure", "error")
+            "limit_fraction", "sim_time", "plan_failure", "error", "plan_tube", "ref_tube_used_median",
+            "ref_tube_used_max", "time_outside_tube", "pos_over_radius_max", "tube_violations")
 PASS_RATE_TARGET = 0.8
 
 
 def _mean(vals):
     vals = [v for v in vals if v is not None and v == v]
     return float(np.mean(vals)) if vals else None
+
+
+def _median(vals):
+    vals = [v for v in vals if v is not None and v == v]
+    return float(np.median(vals)) if vals else None
 
 
 def summarize(run_dir: Path, publish: Path | None = None):
@@ -261,6 +345,9 @@ def summarize(run_dir: Path, publish: Path | None = None):
             body_clearance_min=min((r["body_clearance"] for r in rs if r.get("body_clearance") is not None),
                                    default=None),
             tube_used_max=max((r["tube_used"] for r in rs if r.get("tube_used") is not None), default=None),
+            ref_tube_used_median=_median([r.get("ref_tube_used_median") for r in rs]),
+            ref_tube_used_max=max((r["ref_tube_used_max"] for r in rs if r.get("ref_tube_used_max") is not None),
+                                  default=None),
             slips_mean=_mean([r.get("slips") for r in rs]),
             limit_fraction_mean=_mean([r.get("limit_fraction") for r in rs])))
     with open(run_dir / "summary.csv", "w", newline="") as f:
@@ -281,23 +368,27 @@ def summarize(run_dir: Path, publish: Path | None = None):
     for c, spec in manifest["controllers"].items():
         lines.append(f"- **{c}**: {spec.get('note', '')}")
     lines += ["", "| controller | variant | gap [m] | runs | pass | success / collision / fall / timeout / no plan / "
-              "crashed | time to goal [s] | ramp [s] | min body clearance [m] | max tube used | slips / run | "
-              "time at limit |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "crashed | time to goal [s] | ramp [s] | min body clearance [m] | max tube used | "
+              "path error / tube, median (worst) | slips / run | time at limit |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for s in summary:
         lines.append(
             f"| {s['controller']} | {s['variant']} | {fmt(s['gap'])} | {s['runs']} | {s['pass_rate']:.0%} | "
             f"{s['success']} / {s['collision']} / {s['fall']} / {s['timeout']} / {s['no_feasible_plan']} / "
             f"{s['crashed']} | {fmt(s['time_to_goal_mean'], 1)} | {fmt(s['ramp_time_mean'], 1)} | "
-            f"{fmt(s['body_clearance_min'], 3)} | {fmt(s['tube_used_max'])} | {fmt(s['slips_mean'], 1)} | "
+            f"{fmt(s['body_clearance_min'], 3)} | {fmt(s['tube_used_max'])} | "
+            f"{fmt(s['ref_tube_used_median'])} ({fmt(s['ref_tube_used_max'])}) | {fmt(s['slips_mean'], 1)} | "
             f"{fmt(s['limit_fraction_mean'])} |")
     if smallest:
         lines += ["", f"Smallest gap cleared in at least {PASS_RATE_TARGET:.0%} of runs (A3.5):", ""]
         lines += [f"- {c}, {v} patch: {g:.2f} m" for (c, v), g in sorted(smallest.items())]
     (run_dir / "summary.md").write_text("\n".join(lines) + "\n")
     plot_summary(summary, run_dir)
+    plot_poster(summary, run_dir)
     if publish:
         publish.mkdir(parents=True, exist_ok=True)
-        for name in ("summary.md", "summary.csv", "runs.csv", "manifest.json", "pass_rate.png", "time_to_goal.png"):
+        for name in ("summary.md", "summary.csv", "runs.csv", "manifest.json", "pass_rate.png", "time_to_goal.png",
+                     "poster_outcomes.png"):
             if (run_dir / name).exists():
                 (publish / name).write_bytes((run_dir / name).read_bytes())
     print((run_dir / "summary.md").read_text())
@@ -331,6 +422,71 @@ def plot_summary(summary, run_dir: Path):
         fig.tight_layout()
         fig.savefig(run_dir / fname, dpi=150)
         plt.close(fig)
+
+
+# Poster figure P3: sized to its box on the 40 x 30 in poster, so font sizes are printed sizes (24 pt and up).
+POSTER_SIZE_IN = (11.4, 5.45)
+POSTER_FONT_PT = 24
+CONTROLLER_COLORS = {"nominal": "#95001A", "robust": "#0B1F5C", "robust_follower": "#4A6FA5"}
+FAILURES = (("collision", "collided", "#4B5563", None), ("fall", "fell", "#9CA3AF", "//"),
+            ("no_feasible_plan", "no plan", "#D1D5DB", None), ("other", "timeout / crash", "#FFFFFF", ".."))
+VARIANT_TITLES = {"low": "low-friction patch (\u03bc 0.3)", "high": "high-friction patch (\u03bc 0.7\u20130.8)",
+                  "-": "course friction"}
+
+
+def plot_poster(summary, run_dir: Path, out_name: str = "poster_outcomes.png"):
+    """Stacked outcome counts per gap: one bar per controller, one panel per patch variant. The completed part of each
+    bar and the bar's outline have the controller's color; failures are the same greys for every controller."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker
+    from matplotlib.patches import Patch
+    rows = [s for s in summary if s["gap"] is not None]
+    if not rows:
+        return None
+    variants = [v for v in ("low", "high", "-") if any(s["variant"] == v for s in rows)]
+    ctrls = [c for c in ("nominal", "robust_follower", "robust") if any(s["controller"] == c for s in rows)]
+    gaps = sorted({s["gap"] for s in rows}, reverse=True)                 # widest gap first: harder to the right
+    plt.rcParams.update({"font.size": POSTER_FONT_PT, "hatch.linewidth": 1.5})
+    fig, axes = plt.subplots(1, len(variants), figsize=POSTER_SIZE_IN, sharey=True, squeeze=False)
+    width = 0.8 / len(ctrls)
+    for ax, variant in zip(axes[0], variants):
+        for ci, ctrl in enumerate(ctrls):
+            for gi, gap in enumerate(gaps):
+                s = next((r for r in rows if (r["controller"], r["variant"], r["gap"]) == (ctrl, variant, gap)), None)
+                if s is None:
+                    continue
+                x = gi + (ci - (len(ctrls) - 1) / 2) * width
+                parts = [(s["success"], CONTROLLER_COLORS.get(ctrl, "#6B7280"), None)]
+                parts += [(s["timeout"] + s["crashed"] if key == "other" else s[key], color, hatch)
+                          for key, _, color, hatch in FAILURES]
+                bottom = 0
+                for n, color, hatch in parts:
+                    if n:
+                        ax.bar(x, n, width * 0.92, bottom=bottom, color=color, hatch=hatch, edgecolor="#111111",
+                               linewidth=1.0)
+                        bottom += n
+                edge = CONTROLLER_COLORS.get(ctrl, "#6B7280")       # outline: whose bar it is, even with 0 completed
+                ax.bar(x, bottom, width * 0.92, fill=False, edgecolor=edge, linewidth=4)
+        ax.set_xticks(range(len(gaps)), [f"{g:.2f}" for g in gaps])
+        ax.set_xlabel("mid-ramp gap [m]")
+        ax.set_title(VARIANT_TITLES.get(variant, variant), fontsize=POSTER_FONT_PT)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.tick_params(width=2, length=8)
+        ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
+    axes[0][0].set_ylabel("runs")
+    handles = [Patch(facecolor=CONTROLLER_COLORS.get(c, "#6B7280"), edgecolor=CONTROLLER_COLORS.get(c, "#6B7280"),
+                     linewidth=4, label=f"{c} completed") for c in ctrls]
+    handles += [Patch(facecolor=color, hatch=hatch, edgecolor="#111111", label=label)
+                for _, label, color, hatch in FAILURES]
+    fig.legend(handles=handles, loc="upper center", ncol=3, frameon=False, fontsize=POSTER_FONT_PT,
+               handlelength=1.2, columnspacing=1.0, borderaxespad=0.1)
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.095 * ((len(handles) + 2) // 3)))
+    fig.savefig(run_dir / out_name, dpi=300)
+    plt.close(fig)
+    plt.rcParams.update(plt.rcParamsDefault)
+    return run_dir / out_name
 
 
 # ---------------------------------------------------------------- CLI

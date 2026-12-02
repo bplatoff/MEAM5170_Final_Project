@@ -146,12 +146,25 @@ Controllers available now:
 | Name | Plan | Low level | Notes |
 |---|---|---|---|
 | `nominal` | No tube | Per-foot MPC, cones 0.5, path follower at 0.4 m/s | Stage 1 baseline |
-| `robust_follower` | Full tube (0.263 + 0.023 m) | Per-foot MPC, cones at mu_lo = 0.3, path follower at 0.2 m/s | Stands in for `robust` until the mid layer is merged; no tube feedback |
+| `robust_follower` | Full tube (0.263 + 0.023 m) | Per-foot MPC, cones at mu_lo = 0.3, path follower at 0.2 m/s | Interim robust: no tube feedback |
+| `robust` | Jacob's `planner_adapter`, inflated by its own tube | Mid-layer tube MPC (QP + LQR) on per-foot MPC, cones at mu_lo = 0.3 | Planned inside the job from the spawn pose; settings as `run_midlayer --controller tube` |
 
-`robust` (mid layer, 2.4), `learned` (3.3) and `oracle` are listed but refused until their pieces land.
+`learned` (3.3) and `oracle` are listed but refused until their pieces land. `batch_sim.py` runs one job: it calls
+`run_waypoints.run()` with the job's start pose and either the planned path (path controllers) or the mid layer
+(`robust`). A progress bar at the bottom of the terminal shows jobs done, outcome counts and time left; each job's
+output goes to `<run>/stdout/` and each plan's solver output to `<run>/plans/*.log`.
 
-`batch_sim.py` is a temporary shim: `run_waypoints.run()` does not yet take a start pose or a path, so the shim
-swaps two of its helpers for that one process. It goes away when the agreed `run()` interface lands.
+Robust runs also report how much of their tube they used (`metrics.tube_metrics`): the CoM's distance from the
+planned path over the plan's tube radius (median and worst), seconds outside it, and the mid layer's own tube checks.
+Each robust run saves its plan (reference path and tube radius) to `<run>/plans/<job>.npz`.
+
+**Poster figures** (drawn at printed size, all text 24 pt or larger):
+
+| Figure | Command |
+|---|---|
+| P1 course plan view | `python -m trackC.poster_course trackC/courses/mixed_v1.yaml [--log <run>/results/<robust job>.json]` (`--log` adds the planned path, its tube and the robot's path) |
+| P3 outcomes vs gap | written by the batch summary as `<run>/poster_outcomes.png` |
+| P4 path error vs tube | `python -m trackC.poster_tube <run>/results/<robust job>.json` |
 
 **Slips** (`metrics.slip_windows`). A foot slips at the first 20 ms window in which it is in contact, the controller
 commands stance (normal force > 10 N), the measured normal force is > 5 N, it moves faster than 0.05 m/s along the

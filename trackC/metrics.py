@@ -14,6 +14,13 @@ settings, so metrics can be recomputed for old runs without simulating again.
                        for more friction than it delivers. Landing slides are not slips.
     limit_fraction     share of commanded-stance time a foot's commanded force is at its friction pyramid limit
                        (decision B4's assumption that this is rare; checked in task 2.5)
+
+Mid-layer runs only (the `robust` controller), from the mid layer's own log channels (tube_metrics below):
+    ref_tube_used      distance from the planned path (mid_ref_error) divided by the tube the plan was inflated by;
+                       median over the run and worst moment. Above 1 the robot left the tube the planner reserved.
+    time_outside_tube  seconds with ref_tube_used above 1
+    pos_over_radius    worst error to the QP's nominal divided by the tube radius the mid layer predicted then
+    tube_violations    feedback steps where the error left the predicted tube (mid_tube_violation)
 """
 import math
 
@@ -186,6 +193,24 @@ def run_metrics(log, cfg: dict, job: dict) -> dict:
     m["slip_ratio_median"] = float(np.median(slip_labels)) if slip_labels else None
     m["limit_fraction"] = float(limit_steps / stance_steps) if stance_steps else None
     return m
+
+
+def tube_metrics(log, plan_tube: float) -> dict:
+    """How much of the tube a mid-layer run used. log: the run's .npz with the mid_* channels; plan_tube: the tube
+    radius the plan was inflated by (Plan.tube_radius). Same quantities as trackA.sim.run_midlayer.run_once."""
+    if "mid_ref_error" not in log:
+        return {}
+    t = np.asarray(log["t"])
+    dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.0
+    ref = np.asarray(log["mid_ref_error"], dtype=float)
+    used = ref / plan_tube
+    alpha, pos, radius = (np.asarray(log[k], dtype=float) for k in ("mid_tube_alpha", "mid_pos_error", "mid_tube_radius"))
+    running = (alpha > 0) & (radius > 0)
+    return dict(plan_tube=float(plan_tube),
+                ref_tube_used_median=float(np.median(used)), ref_tube_used_max=float(used.max()),
+                time_outside_tube=float(np.sum(used > 1.0) * dt),
+                pos_over_radius_max=float((pos[running] / radius[running]).max()) if running.any() else 0.0,
+                tube_violations=int(np.sum(np.asarray(log["mid_tube_violation"], dtype=bool))))
 
 
 def no_plan_metrics(reason: str) -> dict:

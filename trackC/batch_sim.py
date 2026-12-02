@@ -2,83 +2,109 @@
 
     python -m trackC.batch_sim <run folder>/jobs/<job id>.json
 
-Called by trackC.batch, one process per job, so a crashed or hung simulation never takes the sweep down.
+Called by trackC.batch, one process per job, so a crashed or hung simulation never takes the sweep down. Two kinds
+of job, set by the controller's `follower` in trackC.batch.CONTROLLERS:
 
-TEMPORARY SHIM. trackA.sim.run_waypoints.run() does not yet accept a start pose (x, y, yaw) or a path array (the
-interface agreed with Jacob). Until it does, this module swaps two of run_waypoints' helpers for this process only:
-  * spawn_with_jitter: places the robot at the job's sampled start pose instead of the course start plus jitter
-  * make_waypoints:    returns the planner's path instead of a straight line or zigzag
-and it holds a file lock while the scene and acados solvers are built, so parallel jobs don't build at the same time
-(the same lock file as Jacob's acquire_build_lock on trackA-2-4). Nothing in run_waypoints.py is edited. When
-run() takes these arguments, `simulate` below becomes a plain call and the shim goes away.
+  path      nominal, robust_follower: the PathFollower on the path planned in the batch's planning phase
+  midlayer  robust: the mid-layer tube MPC (QP + LQR, Jacob's task 2.4) on a plan from
+            trackA.mid_layer.planner_adapter, made here from the spawn pose. Same settings as
+            `python -m trackA.sim.run_midlayer --controller tube --sampled-start` (Jacob's stage 2.6 runs). The plan's
+            reference and tube are saved next to the log for the poster figures.
+
+Both call trackA.sim.run_waypoints.run() with the job's start pose; run() holds its own build lock while the scene and
+acados solvers are built, so parallel jobs are safe.
 """
-import fcntl
 import json
 import sys
-import tempfile
 import traceback
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import yaml
 
-from trackC.course import Course
-from trackC.metrics import run_metrics
+from trackC.metrics import no_plan_metrics, run_metrics, tube_metrics
 
-BUILD_LOCK = Path(tempfile.gettempdir()) / "meam5170_acados_build.lock"
+JOB_KEYS = ("id", "controller", "variant", "gap", "seed", "cone_mu", "tube_margin")
+PLAN_SAMPLE_DT = 0.05       # [s] spacing of the saved planned path (the planner's knots are 0.4 s apart)
 
 
-def simulate(job: dict) -> dict:
-    import trackA.sim.run_waypoints as rw
-    from scipy.spatial.transform import Rotation
+def start_pose(job):
+    p = job["start_pose"]
+    return float(p["x"]), float(p["y"]), float(p["yaw"])
 
-    pose = job["start_pose"]
+
+def simulate_path(job: dict):
+    from trackA.sim.run_waypoints import run
     plan_xy = np.load(job["plan_file"])["xy"]
+    summary = run(job["course_file"], path=plan_xy, start_pose=start_pose(job), v_ref=job["v_ref"],
+                  timeout=job["timeout"], render=False, log_dir=job["log_dir"], plot=False, mpc_kind="perfoot",
+                  mu_feet=[job["cone_mu"]] * 4, tag=job["id"])
+    return summary, {}
 
-    def spawn_at_pose(env, start, course: Course, seed):
-        env.reset(random=False)
-        qpos, qvel = env.mjData.qpos.copy(), np.zeros_like(env.mjData.qvel)
-        qpos[0], qpos[1] = pose["x"], pose["y"]
-        qpos[2] += course.z(pose["x"])
-        rot = Rotation.from_euler("z", pose["yaw"]) * Rotation.from_quat(np.roll(qpos[3:7], -1))
-        qpos[3:7] = np.roll(rot.as_quat(), 1)
-        env.reset(qpos=qpos, qvel=qvel)
-        return 0.0, 0.0, 0.0
 
-    lock = open(BUILD_LOCK, "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
+def save_plan(plan, cfg, path: Path):
+    """The plan's reference sampled every PLAN_SAMPLE_DT, its knots, and the tube it was inflated by."""
+    ref = plan.reference
+    ts = np.arange(0.0, ref.t_end + 1e-9, PLAN_SAMPLE_DT)
+    xy = np.array([ref.state(s)[:2] for s in ts])
+    np.savez(path, t=ts, xy=xy, yaw=np.array([ref.yaw(s) for s in ts]), knots_t=ref.t, knots_x=ref.x,
+             tube_radius=plan.tube_radius, circle_radius=plan.circle_radius, heading_margin=cfg.heading_margin,
+             r_extra=plan.info.get("r_extra", 0.0), min_clearance=plan.min_clearance)
 
-    class ReleasingSolveRecorder(rw.SolveRecorder):
-        """run() builds SolveRecorder right after the MPC solvers are built: release the build lock there."""
-        def __init__(self, *a, **k):
-            lock.close()
-            super().__init__(*a, **k)
 
-    rw.spawn_with_jitter = spawn_at_pose
-    rw.make_waypoints = lambda kind, start, goal, **kw: plan_xy
-    rw.SolveRecorder = ReleasingSolveRecorder
+def simulate_midlayer(job: dict):
+    from trackA.mid_layer.config import MidLayerConfig
+    from trackA.mid_layer.controller import TubeMidLayer
+    from trackA.mid_layer.planner_adapter import NoFeasiblePlan, plan_for_course
+    from trackA.sim.run_waypoints import run
+
+    cfg = replace(MidLayerConfig(), use_qp=True)          # run_midlayer --controller tube, everything else default
+    store = {}
+
+    def factory(spawn_xy, spawn_yaw):
+        plan = plan_for_course(job["course_file"], spawn_xy, spawn_yaw, cfg)
+        save_plan(plan, cfg, Path(job["plan_out"]))
+        store["plan"] = plan
+        return TubeMidLayer(plan, cfg)
+
     try:
-        return rw.run(job["course_file"], path_kind="straight", v_ref=job["v_ref"], timeout=job["timeout"],
-                      render=False, log_dir=job["log_dir"], plot=False, mpc_kind="perfoot",
-                      mu_feet=[job["cone_mu"]] * 4, tag=job["id"])
-    finally:
-        if not lock.closed:
-            lock.close()
+        summary = run(job["course_file"], start_pose=start_pose(job), timeout=job["timeout"], render=False,
+                      log_dir=job["log_dir"], plot=False, mpc_kind="perfoot", mu_feet=[cfg.mu_lo] * 4, tag=job["id"],
+                      follower_factory=factory)
+    except NoFeasiblePlan as err:
+        return None, dict(plan_failure=str(err))
+    plan = store["plan"]
+    extra = dict(tube_margin=plan.tube_radius + cfg.heading_margin, plan_tube=plan.tube_radius,
+                 plan_file=job["plan_out"], plan_T=plan.T,
+                 plan_attempts=plan.attempts, plan_clearance=plan.min_clearance,
+                 plan_seed=plan.info.get("seed"), plan_friction_mu=plan.info.get("friction_mu"))
+    return summary, extra
 
 
 def main(job_path: str):
     job = json.loads(Path(job_path).read_text())
     out = Path(job["result_file"])
+    result = {}
     try:
-        summary = simulate(job)
-        with open(job["course_file"]) as f:
-            cfg = yaml.safe_load(f)
-        result = run_metrics(np.load(summary["log"], allow_pickle=True), cfg, job)
-        result["log"] = summary["log"]
+        simulate = simulate_midlayer if job.get("follower") == "midlayer" else simulate_path
+        summary, extra = simulate(job)
+        if summary is None:                       # the mid layer's planner found no route
+            result = dict(no_plan_metrics(extra["plan_failure"]))
+        else:
+            with open(job["course_file"]) as f:
+                cfg = yaml.safe_load(f)
+            log = np.load(summary["log"], allow_pickle=True)
+            job = dict(job, **{k: v for k, v in extra.items() if k == "tube_margin"})
+            result = run_metrics(log, cfg, job)
+            if job.get("follower") == "midlayer":
+                result.update(tube_metrics(log, extra["plan_tube"]))
+            result.update(extra)
+            result["log"] = summary["log"]
     except Exception as e:                        # a crash is a result too: record it and move on
         result = dict(outcome="crashed", reached_goal=False, error=f"{type(e).__name__}: {e}",
                       traceback=traceback.format_exc(limit=5))
-    result.update({k: job[k] for k in ("id", "controller", "variant", "gap", "seed", "cone_mu", "tube_margin")})
+    result.update({k: job.get(k) for k in JOB_KEYS if k not in result})
     result["start_pose"] = job["start_pose"]
     out.write_text(json.dumps(result, indent=1, default=str))
 
