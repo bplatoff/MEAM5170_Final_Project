@@ -165,21 +165,25 @@ class TestFeedback(unittest.TestCase):
 
 
 class TestAdapter(unittest.TestCase):
-    def test_planner_friction(self):
-        self.assertAlmostEqual(planner_friction(0.0, CFG), 0.25)
-        self.assertAlmostEqual(planner_friction(math.radians(10), CFG), 0.11)
+    def test_planner_friction_uses_nominal_coefficient_with_reserve(self):
+        for cfg in (CFG, replace(CFG, mu_lo=0.2), replace(CFG, mu_plan=0.6)):
+            expected = cfg.mu_plan - cfg.delta
+            for deg in (0, 2, 5, 10, 12):
+                self.assertAlmostEqual(planner_friction(math.radians(deg), cfg), expected)
 
-    def test_planner_never_asks_more_than_the_qp(self):
-        for deg in (2, 5, 10, 12):
-            th = math.radians(deg)
-            self.assertLessEqual(planner_friction(th, CFG) * CFG.gravity, CFG.uphill_limit(th) + 1e-12)
-            self.assertLessEqual(planner_friction(th, CFG) * CFG.gravity, CFG.turn_limit + 1e-12)
+    def test_turn_and_acceleration_limits_use_nominal_friction_with_reserve(self):
+        for cfg in (CFG, replace(CFG, mu_lo=0.2), replace(CFG, mu_plan=0.6)):
+            expected = (cfg.mu_plan - cfg.delta) * cfg.gravity
+            self.assertAlmostEqual(cfg.turn_limit, expected)
+            self.assertAlmostEqual(cfg.accel_limit, expected)
 
-    def test_uphill_limit_is_the_inscribed_polygon_face(self):
+    def test_uphill_limit_is_the_nominal_inscribed_polygon_face(self):
         th, g = math.radians(10), CFG.gravity
-        self.assertAlmostEqual(CFG.uphill_limit(th), 1.139, places=3)
-        circle = (CFG.mu_lo * math.cos(th) - math.sin(th)) * g                     # 1.19 m/s^2, decision A3.5
-        self.assertLess(CFG.uphill_limit(th), circle)
+        circle = CFG.mu_plan * g * math.cos(th)
+        self.assertAlmostEqual(CFG.slope_friction_radius(th), circle)
+        self.assertAlmostEqual(CFG.uphill_limit(th), circle * math.cos(math.pi / 16) - g * math.sin(th))
+        self.assertGreater(CFG.uphill_limit(th), (CFG.mu_lo * math.cos(th) - math.sin(th)) * g)
+        self.assertAlmostEqual(replace(CFG, mu_lo=0.2).uphill_limit(th), CFG.uphill_limit(th))
 
     def test_course_loads_with_counter_clockwise_obstacles(self):
         g = load_course(COURSE)
@@ -274,6 +278,26 @@ class TestNominalQP(unittest.TestCase):
         self.assertLessEqual(sol.a[:, 0].max(), CFG.uphill_limit(math.radians(10)) + 1e-3)
 
 
+    def test_carried_qp_enforces_the_joint_nominal_slope_polygon(self):
+        cfg = THREE
+        slope = math.radians(10)
+        x, a, yaw = self.horizon(straight_reference(speed=0.3, T=20.0), t0=6.0)
+        x0 = x[0] - np.array([0.2, 0.1, 0.35, 0.3])
+        radii = TubeTracker(cfg).stage_radii(cfg.horizon, cfg.qp_substeps)
+        args = (x0, x, a, yaw, cfg.robot_radius, radii)
+        flat = NominalQP(cfg, (-2, 20, -3, 3), [], offsets=cfg.circle_offsets).solve(*args)
+        ramp = NominalQP(cfg, (-2, 20, -3, 3), [], offsets=cfg.circle_offsets,
+                         slope_at=lambda _x: slope).solve(*args)
+        self.assertTrue(flat.success and ramp.success)
+        grav_x = cfg.gravity * math.sin(slope)
+        demand = np.hypot(ramp.a[:, 0] + grav_x, ramp.a[:, 1])
+        flat_demand = np.hypot(flat.a[:, 0] + grav_x, flat.a[:, 1])
+        self.assertGreater(flat_demand.max(), cfg.slope_friction_radius(slope))
+        self.assertLessEqual(demand.max(), cfg.slope_friction_radius(slope) + 1e-3)
+        self.assertGreater(demand[0], cfg.mu_lo * cfg.gravity * math.cos(slope))
+        np.testing.assert_allclose(ramp.x[-1], x[-1], atol=1e-5)
+
+
 class TestThreeCircles(unittest.TestCase):
     def horizon(self, r, t0=2.0):
         s = t0 + np.arange(THREE.horizon + 1) * THREE.dt_qp
@@ -354,7 +378,7 @@ class TestMeasuredQP(unittest.TestCase):
 
     def test_slope_friction_couples_uphill_and_sideways(self):
         slope, g = math.radians(10), MEASURED.gravity
-        offset = self.x[0] - np.array([0.3, 0.3, 0.0, 0.0])        # behind and beside: wants both directions
+        offset = self.x[0] - np.array([0.7, 0.7, 0.0, 0.0])        # demand enough to activate the nominal slope constraint
         on_slope = NominalQP(MEASURED, (-2, 20, -3, 3), [], offsets=MEASURED.circle_offsets,
                              slope_at=lambda _x: slope).solve(offset, self.x, self.a, self.yaw, MEASURED.robot_radius,
                                                               self.radii)
@@ -364,8 +388,10 @@ class TestMeasuredQP(unittest.TestCase):
         self.assertLessEqual(on_slope.a[:, 0].max(), MEASURED.uphill_limit(slope) + 1e-3)
         self.assertGreater(on_slope.a[0, 1], 1.0)                   # still corrects sideways
         flat = self.qp().solve(offset, self.x, self.a, self.yaw, MEASURED.robot_radius, self.radii)
-        self.assertGreater(flat.a[0, 0], on_slope.a[0, 0] + 0.5)   # flat ground is unchanged and less limited
-        self.assertGreater(flat.a[0, 1], on_slope.a[0, 1] + 0.5)
+        self.assertTrue(flat.success)
+        flat_demand_on_slope = np.hypot(flat.a[0, 0] + g * math.sin(slope), flat.a[0, 1])
+        self.assertGreater(flat_demand_on_slope, MEASURED.slope_friction_radius(slope))
+        self.assertGreater(demand[0], MEASURED.mu_lo * g * math.cos(slope))
 
     def test_tube_restarts_from_zero(self):
         np.testing.assert_allclose(self.radii[[1, 5, 10, 20]], [0.032, 0.127, 0.193, 0.244], atol=1e-3)
@@ -462,13 +488,33 @@ class TestClosedLoop(unittest.TestCase):
             v = a * v + (1 - a) * gain * cmd[:2] + d * dt
         return reached, worst, tube, mid
 
-    def test_calibrated_defaults_track_without_a_push(self):
-        reached, worst, tube, mid = self.simulate(MidLayerConfig(), push=0.0)
-        self.assertTrue(reached)
-        self.assertAlmostEqual(tube, 0.372855, places=6)
-        self.assertLess(worst, tube)
+    def test_default_carried_nominal_stays_continuous_after_global_plan_end(self):
+        cfg = MidLayerConfig()
+        self.assertEqual(cfg.qp_start, "carried")
+        reference = straight_reference()
+        mid = TubeMidLayer(make_plan(reference, cfg=cfg), cfg)
+        mid.t_nom = reference.t_end
+        mid.fb_count = round(mid.t_nom / cfg.dt_fb)
+        mid.x_nom = reference.state(mid.t_nom) + np.array([-0.05, 0.01, 0.02, 0.0])
+        nominal_before = mid.x_nom.copy()
+        mid._update_nominal_plan(nominal_before.copy())
+        self.assertEqual(mid.counters["qp_solves"], 1)
         self.assertEqual(mid.counters["qp_fallbacks"], 0)
-        self.assertEqual(mid.counters["tube_violations"], 0)
+        np.testing.assert_allclose(mid.x_nom, nominal_before)
+        mid._feedback(nominal_before[:2], nominal_before[2:], 0.0)
+        row = mid.log_row()
+        np.testing.assert_allclose(row["mid_x_nom"], nominal_before)
+        np.testing.assert_allclose(mid.x_nom, mid.A_fb @ nominal_before + mid.B_fb @ row["mid_a_nom"])
+
+    def test_calibrated_settings_track_without_a_push(self):
+        for qp_start in ("measured", "carried"):
+            with self.subTest(qp_start=qp_start):
+                reached, worst, tube, mid = self.simulate(MidLayerConfig(qp_start=qp_start), push=0.0)
+                self.assertTrue(reached)
+                self.assertAlmostEqual(tube, 0.372855, places=6)
+                self.assertLess(worst, tube)
+                self.assertEqual(mid.counters["qp_fallbacks"], 0)
+                self.assertEqual(mid.counters["tube_violations"], 0)
 
     def test_lqr_only_stays_in_the_tube(self):
         reached, worst, tube, mid = self.simulate(replace(CFG, use_qp=False))

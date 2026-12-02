@@ -151,8 +151,12 @@ class TubeMidLayer:
                          mid_qp_slack_speed=s_v, mid_qp_fallback=not sol.success, mid_qp_overrun=overrun)
 
     def _follows_reference(self):
-        """True when the nominal is simply the planner's reference: LQR only, or a carried QP after the plan's end."""
-        return self.qp is None or (not self.measured and self.t_nom >= self.ref.t_end)
+        """Only LQR-only mode takes its nominal directly from the global reference.
+
+        With a QP, keep planning and propagating the nominal after the reference
+        ends; the reference holds at the goal, so no nominal state jump is needed.
+        """
+        return self.qp is None
 
     # ------------------------------------------------------------------ feedback
     def _feedback(self, pos, vel, yaw):

@@ -55,8 +55,7 @@ class MidLayerConfig:
     conversion: str = "lag_inverse" # "lag_inverse" or "b3" (v_cmd = v_meas + dt * a_cmd)
 
     use_qp: bool = True             # False: the nominal is the planner reference and only LQR acts
-    qp_start: str = "measured"      # "measured" (default, Jacob, Nov 26): each solve starts at x_meas. "carried": it
-                                    # starts at the carried nominal (no contact in J9's pushed runs, but more falls)
+    qp_start: str = "carried"       # Default for no-push tube MPC; "measured" restarts each solve at x_meas.
 
     # Measured-start QP penalties, l s + q s^2. l_body > l_tube + 2 q_tube r_tube makes it use the tube margin first.
     l_tube: float = 1e4
@@ -126,17 +125,15 @@ class MidLayerConfig:
     @property
     def turn_limit(self) -> float:
         """Sideways (turn) limit across the reference velocity. A slab, so it needs no inscribing."""
-        return (self.mu_lo - self.delta) * self.gravity
+        return (self.mu_plan - self.delta) * self.gravity
 
     def slope_friction_radius(self, theta: float) -> float:
-        """mu_lo g cos(theta): the friction circle on a slope. The measured-state QP limits ||(a_x + g sin(theta), a_y)||
-        to it with a 16-sided polygon inside the circle. No delta here: with delta the uphill limit fell to 0.67 m/s^2
-        at 10 deg, and after a barrier push the measured QP could not climb out of a backward slide on the ramp
-        (trackA/plans/friction_limits.md, Results)."""
-        return self.mu_lo * self.gravity * float(np.cos(theta))
+        """Nominal friction circle on a slope, using the planning friction coefficient.
+
+        The QP uses an inscribed polygon and also enforces the overall acceleration reserve.
+        """
+        return self.mu_plan * self.gravity * float(np.cos(theta))
 
     def uphill_limit(self, theta: float) -> float:
-        """Largest uphill acceleration: the +x face of that inscribed slope polygon, used by both start modes and by
-        the planner: (mu_lo cos(theta) cos(pi/16) - sin(theta)) g = 1.14 m/s^2 at 10 deg with mu_lo 0.3. Decision A3.5's
-        rule (mu_lo cos(theta) - sin(theta)) g = 1.19 m/s^2 is the circle's; the polygon's face is slightly inside it."""
+        """Largest uphill acceleration from the nominal slope polygon's +x face."""
         return self.slope_friction_radius(theta) * INSCRIBED - self.gravity * float(np.sin(theta))

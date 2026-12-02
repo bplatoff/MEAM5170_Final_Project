@@ -3,7 +3,7 @@
 Controllers, all following the same plan with friction cones at mu_lo:
     follower   the stage 1 PathFollower on the planned path (baseline)
     lqr        planner reference tracked by LQR, QP off
-    tube       QP plus LQR; --qp-start measured (default) or carried
+    tube       QP plus LQR; --qp-start carried (default) or measured
 
 Run from the repo root, inside the pixi env:
     python -m trackA.sim.run_midlayer --controller tube                     # viewer on
