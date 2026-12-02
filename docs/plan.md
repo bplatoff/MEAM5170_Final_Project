@@ -120,7 +120,7 @@ Tasks:
 
 - **Mid-layer robust MPC (track A with track B):** point-mass model, about 2 s horizon. It tracks the planner’s desired state, keeps its nominal trajectory between solves, applies the tube feedback and enforces the tightened obstacle and wall constraints. It outputs world-frame commands \[v_x, v_y, 0\] and \[0, 0, yaw rate\] to the low level.
 
-- **Low level:** Quadruped-PyMPC chooses footholds and forces. Its friction cones use μ_lo at each foot, so the feet do not slip.
+- **Low level:** Quadruped-PyMPC chooses footholds and forces. Its friction cones use μ_lo at each foot, so the feet do not slip. Each cone is a 16-face pyramid inscribed in the true cone: at least 0.981·μ_lo in every direction and never more (decision B4, revised Dec 1).
 
 ## Reference and obstacles
 
@@ -191,9 +191,9 @@ $$\mu_{plan}(p) = max\left( m(p),\ \mu_{lo}(p) \right)$$
 
 7.  **Use μ_lo for speed.** The adaptive controller uses the learned μ_lo in both upper layers. The planner’s tube comes from the learned map, and the mid layer’s speed, turn-rate and acceleration limits scale with μ_lo, capped by Quadruped-PyMPC’s maximum walking speed:
 
-$$v^{2}\kappa \leq \left( \mu_{lo} - \delta \right)g,\ \ \ \ \ a_{up} \leq \left( \mu_{lo}cos\ \theta - sin\ \theta \right)g$$
+$$v^{2}\kappa \leq \left( \mu_{lo} - \delta \right)g,\ \ \ \ \ a_{up} \leq \left( \mu_{lo}cos\ \theta\ cos\frac{\pi}{16} - sin\ \theta \right)g$$
 
-κ is the path curvature, θ the slope and δ a reserve that keeps grip for the tube correction. With μ_lo = 0.3 the same rules give the robust baseline, so both controllers run under identical rules.
+κ is the path curvature, θ the slope and δ a reserve that keeps grip for the tube correction. The factor cos(π/16) keeps the mid layer's 16-sided friction polygon inside its circle (1.14 m/s² at 10° with μ_lo = 0.3); the uphill limit has no δ, because with it the robot could not climb out of a backward slide after a push (decision A3.5, revised Dec 1). With μ_lo = 0.3 the same rules give the robust baseline, so both controllers run under identical rules.
 
 **Choosing ρ_c:** start at about 1 cm (trade-off explained in Handling friction boundaries in MuJoCo). The rules in the next section govern exactly how certificates and the GP are combined near friction boundaries, and they replace any cell-wide application of a bound.
 

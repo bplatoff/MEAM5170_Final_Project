@@ -1,6 +1,7 @@
 # Team decisions
 
-Snapshot of the "MEAM 5170 Final Project Team Decisions" Google Sheet (shared drive), taken Nov 21, 2026.
+Snapshot of the "MEAM 5170 Final Project Team Decisions" Google Sheet (shared drive), taken Nov 21, 2026;
+A3.5 and B4 revised Dec 1 (friction limits, `trackA/plans/friction_limits.md`; agreed by Jacob and Austin).
 All items are closed. The sheet is the source of truth; if it changes, update this file in the same PR as the code.
 The plan (`docs/plan.md`) already reflects every decision below.
 
@@ -16,7 +17,7 @@ The plan (`docs/plan.md`) already reflects every decision below.
 | A3.1 | Gateway at the bottom of the ramp and passage at the top, at least 1.2 m. Mid-ramp barrier attached to the right wall (y = 0) leaving gap g to the left wall; g swept by the batch runner, about 0.6 to 1.1 m in 0.1 m steps. Two variants: 0.3 patch or high patch (0.7 or 0.8) around the gap. Provisional minimum gaps: robust about 1.0 m, learned about 0.6 to 0.75 m. Below its minimum the planner finds no route, recorded as "no feasible plan". | All |
 | A3.3 | One fixed goal per course, at least 1.0 m from obstacles and 0.5 m from walls. | All |
 | A3.4 | Opening widths provisional; locked after task 2.5 measures the real tube. | All |
-| A3.5 | Effectiveness: on the same seeds and both variants, (1) pass rate vs gap width and the smallest gap cleared in at least 80% of runs, (2) time to goal on successful runs, overall and on the ramp. The adaptive controller uses learned μ_lo in the planner (tube from the learned map) and the mid layer (speed, turn-rate and acceleration limits: v²κ ≤ (μ_lo − reserve)g, uphill (μ_lo cos θ − sin θ)g, capped by Quadruped-PyMPC's max walking speed). With μ_lo = 0.3 the same rules give the robust baseline. | All |
+| A3.5 | Effectiveness: on the same seeds and both variants, (1) pass rate vs gap width and the smallest gap cleared in at least 80% of runs, (2) time to goal on successful runs, overall and on the ramp. The adaptive controller uses learned μ_lo in the planner (tube from the learned map) and the mid layer (speed, turn-rate and acceleration limits: v²κ ≤ (μ_lo − reserve)g, uphill (μ_lo cos θ cos(π/16) − sin θ)g (revised Dec 1: the face of the mid layer's 16-sided polygon, so it stays inside the friction circle; 1.14 m/s² at 10° with μ_lo = 0.3, was 1.19; no reserve δ on it, which made the robot slide back down the ramp after pushes), capped by Quadruped-PyMPC's max walking speed). With μ_lo = 0.3 the same rules give the robust baseline. | All |
 | A5 | Planner acceleration limit uses μ = 0.5 (robust baseline); the adaptive planner uses the learned map. | Austin |
 | A6 | Global planner gives the mid layer desired position and velocity; the mid-layer robust MPC outputs desired velocity and yaw rate to Quadruped-PyMPC. | Austin, Jacob |
 
@@ -27,7 +28,7 @@ The plan (`docs/plan.md`) already reflects every decision below.
 | B1 | The tube function returns a position radius in meters per horizon step. Austin owns the unit conversions. | Austin, Ben |
 | B2 | The certificate layer exposes `query(x, y) -> (mu_plan, mu_lo)`. Before learning: mu_plan = 0.5, mu_lo = 0.3 everywhere. Disagreement threshold ε below 0.1 (e.g. 0.05). μ_plan can move both ways, μ_lo ≤ μ_plan, μ_plan rises above 0.5 only where μ_lo has risen. Further learning choices after the robust parts are complete. | Ben, Austin |
 | B3 | Feedback in the mid layer: a_cmd = a_nom + K (x_meas − x_nom), K from Austin's LQR (already includes the minus sign, A_cl = A + BK), computed once offline. Command (revised Nov 26, team): invert Quadruped-PyMPC's measured first-order velocity lag per body axis, v_cmd = (τ_eff · a_cmd + v_meas) / k with τ_eff = dt / (1 − e^(−dt/τ)), τ and k from step tests (lower forward gain on the ramp), then clip and rotate to the world frame. It replaces v_cmd = v_meas + dt · a_cmd (full runs: 2.9 cm vs 19.5 cm worst error), which stays available as `--conversion b3`. Checks: velocity-tracking time constant (recompute K and ρ if much longer than dt); low-pass v_meas over a gait cycle; bounded heading error; world-frame commands. | Jacob, Austin |
-| B4 | Mid layer plans with mu_plan = 0.5; Quadruped-PyMPC cones use mu_lo per foot, so feet don't slip. Tube width α = r_w / (1 − ρ), r_w covering the shortfall (0.5 − mu_lo)·g plus tracking error. Assumes the low level is rarely at its friction limit; 2.5 checks time at the limit and drift against α. | All |
+| B4 | Mid layer plans with mu_plan = 0.5; Quadruped-PyMPC cones use mu_lo per foot, so feet don't slip; each cone is a 16-face pyramid inscribed in the true cone (revised Dec 1): at least 0.981·mu_lo in every direction and never more (upstream's 4 faces allowed √2·mu_lo diagonally; 8 faces slowed the ramp climb by 9.5%). Tube width α = r_w / (1 − ρ), r_w covering the shortfall (0.5 − mu_lo)·g plus tracking error. Assumes the low level is rarely at its friction limit; 2.5 checks time at the limit and drift against α. | All |
 
 ## C. Data, courses and results
 

@@ -1,0 +1,7 @@
+run,variant,gap,seed,start_x,start_y,start_yaw_deg,outcome,time,ramp_time,final_dist,wall_contact_steps,min_bare_clearance,max_ref_error_cm,max_ref_over_tube,barrier_y_min,barrier_y_max,opening,plan_T,plan_attempts,plan_clearance_cm,tube_cm,saturated,qp_fallbacks,qp_ms_max,low_level_failed_solves
+mixed_g1.1_high_s00,high,1.1,0,1.154,0.976,0.5,goal,66.56,38.41,0.1,0,0.335,2.1,0.08,2.463,2.483,1.90-3.00,69.2,1,0.0,26.3,0,0,16.4,0
+mixed_g1.1_high_s01,high,1.1,1,1.147,1.506,-14.9,goal,65.39,37.93,0.1,0,0.333,2.0,0.08,2.462,2.483,1.90-3.00,68.0,1,0.0,26.3,0,0,15.9,0
+mixed_g1.1_high_s02,high,1.1,2,1.027,1.707,9.2,goal,66.56,38.28,0.1,0,0.331,2.1,0.08,2.462,2.482,1.90-3.00,69.2,1,0.0,26.3,0,0,24.0,0
+mixed_g1.1_low_s00,low,1.1,0,1.154,0.976,0.5,goal,66.56,38.41,0.1,0,0.335,2.1,0.08,2.462,2.484,1.90-3.00,69.2,1,0.0,26.3,0,0,24.3,0
+mixed_g1.1_low_s01,low,1.1,1,1.147,1.506,-14.9,goal,65.39,37.93,0.1,0,0.333,2.0,0.08,2.463,2.484,1.90-3.00,68.0,1,0.0,26.3,0,0,15.7,0
+mixed_g1.1_low_s02,low,1.1,2,1.027,1.707,9.2,goal,66.56,38.28,0.1,0,0.332,2.1,0.08,2.462,2.483,1.90-3.00,69.2,1,0.0,26.3,0,0,33.0,0

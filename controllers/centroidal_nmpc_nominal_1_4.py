@@ -9,8 +9,11 @@ What changes compared to upstream:
         slope_feet  (8)            terrain slope (dz/dx, dz/dy) under FL, FR, RL, RR, flattened [sx_FL, sy_FL, ...]
         walls       (3 * K_WALLS)  K half-spaces [a_x, a_y, b] meaning  a_x * x + a_y * y <= b  on the CoM
     The upstream scalar mu (param[4]) is still filled but no longer used by the friction cone.
-  * Friction cone: rows 0-4 use mu_feet[0] (FL), 5-9 mu_feet[1] (FR), 10-14 mu_feet[2] (RL), 15-19 mu_feet[3] (RR).
-    Parameters are per shooting stage, so mu can change along the horizon.
+  * Friction cone: a 16-face pyramid inscribed in the true cone (create_friction_cone_constraints), so it never allows
+    more than mu and allows at least 0.981 mu in every direction; upstream's 4 faces allowed sqrt(2) mu diagonally.
+    Rows 0-16 use mu_feet[0] (FL), 17-33 mu_feet[1] (FR), 34-50 mu_feet[2] (RL), 51-67 mu_feet[3] (RR); in each leg's
+    block the 16 faces come first, then the normal-force row. Parameters are per shooting stage, so mu can change
+    along the horizon.
   * Slopes: each foot's pyramid is built in the surface frame (n, t, b) of the terrain under it (surface_frame()),
     not in the world axes, so it is correct on a ramp tilted in x, y or both. Zero slope gives back the world axes,
     i.e. upstream's cone exactly. The GRFs are world-frame, so the frame does not depend on the robot's yaw.
@@ -44,6 +47,7 @@ from quadruped_pympc.controllers.gradient.nominal.centroidal_model_nominal impor
 from quadruped_pympc.controllers.gradient.nominal.centroidal_nmpc_nominal import ACADOS_INFTY, Acados_NMPC_Nominal
 
 K_WALLS = 4                # number of wall slots in the generated solver (changing it regenerates the solver)
+FRICTION_FACES = 16        # faces of each foot's friction pyramid, inscribed in the cone (upstream uses 4, not inscribed)
 INACTIVE_B = 1e3           # [m] b of an unused wall slot: 0 <= 1e3 always holds
 WALL_SLACK_LINEAR = 1e5    # exact (L1) penalty on wall violation, large so the wall acts hard when feasible
 WALL_SLACK_QUADRATIC = 1e3
@@ -177,8 +181,14 @@ class PerFootFrictionWallNMPC(Acados_NMPC_Nominal):
 
     # ------------------------------------------------------------------ OCP changes
     def create_friction_cone_constraints(self):
-        """Upstream friction pyramid, with each leg's 5 rows using that leg's own mu and the surface frame of the
-        terrain under that foot (both parameters per stage).
+        """Friction pyramid with FRICTION_FACES faces per leg, inscribed in the true friction cone, using that leg's
+        own mu and the surface frame of the terrain under that foot (both parameters per stage).
+
+        Upstream's 4-face pyramid bounds f_t and f_b separately, so diagonally it allows sqrt(2) mu, more than the
+        ground (MuJoCo's elliptic cone) can give. Here face k has outward direction d_k = cos(phi_k) t + sin(phi_k) b,
+        phi_k = 2 pi k / F, and sits at mu cos(pi / F):  (d_k - mu cos(pi / F) n) . f <= 0.  Its corners lie on the
+        circle ||f_tan|| = mu f_n, so it never allows more than mu, and it allows at least mu cos(pi / F) in every
+        direction (0.981 mu for 16 faces, 0.924 mu for 8): exactly that straight uphill (+t), sideways (+-b) and along the diagonals.
 
         Upstream fixes n = (0, 0, 1), t = (1, 0, 0), b = (0, 1, 0) (world axes), which is only right on flat ground.
         Here n, t, b come from surface_frame(sx, sy); with sx = sy = 0 they are those same world axes.
@@ -187,23 +197,26 @@ class PerFootFrictionWallNMPC(Acados_NMPC_Nominal):
         slope_feet = self.centroidal_model.slope_feet
         f_max = config.mpc_params["grf_max"]
         f_min = config.mpc_params["grf_min"]
+        faces = FRICTION_FACES
+        reach = np.cos(np.pi / faces)                       # face distance as a fraction of mu
+        directions = [(round(float(np.cos(2 * np.pi * k / faces)), 15), round(float(np.sin(2 * np.pi * k / faces)), 15))
+                      for k in range(faces)]                # rounded so the axis faces have exact zeros
 
         # Focchi et al., "High-slope terrain locomotion for torque-controlled quadruped robots"
-        Jbu = cs.SX.zeros(20, 12)  # row = one inequality, 3 columns per foot = that foot's (fx, fy, fz)
+        rows = faces + 1                                    # faces, then the normal-force row
+        Jbu = cs.SX.zeros(4 * rows, 12)   # row = one inequality, 3 columns per foot = that foot's (fx, fy, fz)
         for leg in range(4):  # FL, FR, RL, RR
-            r, c = 5 * leg, 3 * leg
+            r, c = rows * leg, 3 * leg
             mu = mu_feet[leg]
             n, t, b = surface_frame(slope_feet[2 * leg], slope_feet[2 * leg + 1])  # 3x1 columns, hence the .T
-            Jbu[r + 0, c:c + 3] = (-n * mu + t).T  # (t - mu n) . f <= 0  ->  f_t <= mu f_n   (+t face; uphill on a +x ramp)
-            Jbu[r + 1, c:c + 3] = (-n * mu + b).T  # f_b <= mu f_n                               (mu f_n = max friction force)
-            Jbu[r + 2, c:c + 3] = (n * mu + b).T   # f_b >= -mu f_n
-            Jbu[r + 3, c:c + 3] = (n * mu + t).T   # f_t >= -mu f_n
-            Jbu[r + 4, c:c + 3] = n.T              # f_min <= f_n <= f_max (normal force, = f_z on flat ground)
+            for k, (along_t, along_b) in enumerate(directions):   # face 0 = +t (uphill on a +x ramp), face F/4 = +b
+                Jbu[r + k, c:c + 3] = (along_t * t + along_b * b - mu * reach * n).T
+            Jbu[r + faces, c:c + 3] = n.T                   # f_min <= f_n <= f_max (normal force, = f_z on flat ground)
 
         Jbu = Jbu @ cs.vertcat(self.centroidal_model.inputs[12:24])
 
-        lbu = np.tile([-ACADOS_INFTY, -ACADOS_INFTY, 0, 0, f_min], 4).astype(float)
-        ubu = np.tile([0, 0, ACADOS_INFTY, ACADOS_INFTY, f_max], 4).astype(float)
+        lbu = np.tile([-ACADOS_INFTY] * faces + [f_min], 4).astype(float)
+        ubu = np.tile([0.0] * faces + [f_max], 4).astype(float)
         return Jbu, ubu, lbu
 
     def create_ocp_solver_description(self, acados_model):

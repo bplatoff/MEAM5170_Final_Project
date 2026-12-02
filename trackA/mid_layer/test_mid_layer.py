@@ -16,14 +16,19 @@ from trackA.mid_layer.controller import TubeMidLayer
 from trackA.mid_layer.feedback import lqr_acceleration, velocity_command, yaw_rate_command
 from trackA.mid_layer.nominal_qp import NominalQP
 from trackA.mid_layer.planner_adapter import (Plan, CourseGeometry, clearance, constant_tube_radius, load_course,
-                                              planner_friction)
+                                              corridor_seed, plan_from_trajectory, planner_friction)
 from trackA.mid_layer.reference import PlannerReference, waypoint_yaw_reference, wrap_to_pi
 from trackA.mid_layer.tube import TubeTracker
 from trackC.course import Course
 
-CFG = MidLayerConfig(footprint="single_circle", qp_start="carried")     # the committed baseline
-THREE = MidLayerConfig(footprint="three_circle", qp_start="carried")
-MEASURED = MidLayerConfig(footprint="three_circle", qp_start="measured")
+# Keep the Task 2.4 geometry, tube and synthetic push fixtures reproducible.
+CFG = MidLayerConfig(
+    footprint="single_circle", qp_start="carried", r0=0.0,
+    tau_forward=0.085, k_forward=0.885, k_forward_ramp=0.62,
+    tau_lateral=0.10, k_lateral=0.707,
+)
+THREE = replace(CFG, footprint="three_circle")
+MEASURED = replace(THREE, qp_start="measured")
 COURSE = Path(__file__).resolve().parents[1] / "courses" / "midlayer_test_v1.yaml"
 
 
@@ -131,7 +136,7 @@ class TestFeedback(unittest.TestCase):
 
     def test_b3_conversion(self):
         cmd, _ = velocity_command([0.2, 0.0], [1.0, 0.0], 0.3, replace(CFG, conversion="b3"))
-        np.testing.assert_allclose(cmd, [0.2 + CFG.dt_fb, 0.0])
+        np.testing.assert_allclose(cmd, [0.2 + CFG.dt_fb, 0.0], atol=1e-12)
 
     def test_command_is_clipped(self):
         cmd, clipped = velocity_command([0.0, 0.0], [100.0, 0.0], 0.0, CFG)
@@ -162,7 +167,19 @@ class TestFeedback(unittest.TestCase):
 class TestAdapter(unittest.TestCase):
     def test_planner_friction(self):
         self.assertAlmostEqual(planner_friction(0.0, CFG), 0.25)
-        self.assertAlmostEqual(planner_friction(math.radians(10), CFG), 0.12)
+        self.assertAlmostEqual(planner_friction(math.radians(10), CFG), 0.11)
+
+    def test_planner_never_asks_more_than_the_qp(self):
+        for deg in (2, 5, 10, 12):
+            th = math.radians(deg)
+            self.assertLessEqual(planner_friction(th, CFG) * CFG.gravity, CFG.uphill_limit(th) + 1e-12)
+            self.assertLessEqual(planner_friction(th, CFG) * CFG.gravity, CFG.turn_limit + 1e-12)
+
+    def test_uphill_limit_is_the_inscribed_polygon_face(self):
+        th, g = math.radians(10), CFG.gravity
+        self.assertAlmostEqual(CFG.uphill_limit(th), 1.139, places=3)
+        circle = (CFG.mu_lo * math.cos(th) - math.sin(th)) * g                     # 1.19 m/s^2, decision A3.5
+        self.assertLess(CFG.uphill_limit(th), circle)
 
     def test_course_loads_with_counter_clockwise_obstacles(self):
         g = load_course(COURSE)
@@ -170,6 +187,37 @@ class TestAdapter(unittest.TestCase):
         for o in g.obstacles:
             x, y = o[:, 0], o[:, 1]
             self.assertGreater(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y), 0.0)
+
+    def test_swept_course_includes_the_mid_ramp_barrier(self):
+        mixed = Path(__file__).resolve().parents[2] / "trackC" / "courses" / "mixed_v1.yaml"
+        for gap in (0.8, 1.1):
+            g = load_course(mixed, gap=gap, variant="low")
+            self.assertEqual(len(g.obstacles), 5)                       # 4 posts + the barrier from mid_ramp_gap
+            barrier = max(g.obstacles, key=lambda o: o[:, 1].max() - o[:, 1].min())
+            self.assertAlmostEqual(barrier[:, 1].min(), 0.0)            # attached to the right wall (y = 0)
+            self.assertAlmostEqual(g.bounds[3] - barrier[:, 1].max(), gap)
+
+    def test_corridor_seed_goes_through_the_middle_of_each_opening(self):
+        mixed = Path(__file__).resolve().parents[2] / "trackC" / "courses" / "mixed_v1.yaml"
+        g = load_course(mixed, gap=1.1, variant="low")
+        seed = corridor_seed(np.array([1.0, 1.5]), g.goal, g)
+        np.testing.assert_allclose(seed[0], [1.0, 1.5])
+        np.testing.assert_allclose(seed[-1], g.goal)
+        beside = (seed[:, 0] >= 5.8) & (seed[:, 0] <= 6.1)                 # alongside the mid-ramp barrier
+        np.testing.assert_allclose(seed[beside, 1], 3.0 - 1.1 / 2)            # middle of the 1.1 m gap
+        self.assertLess(np.linalg.norm(np.diff(seed, axis=0), axis=1).max(), 0.051)
+
+    def test_plan_from_an_external_trajectory(self):
+        r = straight_reference()
+        x = r.x + np.array([1.0, 1.5, 0.0, 0.0])                     # along the course centerline from the start
+        plan = plan_from_trajectory(COURSE, r.t, x, r.u, np.zeros(len(r.t)), CFG)
+        self.assertIsInstance(plan, Plan)
+        self.assertAlmostEqual(plan.T, r.t_end)
+        np.testing.assert_allclose(plan.reference.state(5.0)[:2], r.state(5.0)[:2] + [1.0, 1.5])
+        self.assertAlmostEqual(plan.tube_radius, constant_tube_radius(r.t_end, CFG))
+        self.assertEqual(len(plan.geometry.obstacles), 5)
+        same = plan_from_trajectory(COURSE, r.t, x, np.vstack((r.u, [[0.0, 0.0]])), np.zeros(len(r.t)), CFG)
+        np.testing.assert_allclose(same.reference.state(7.3), plan.reference.state(7.3))   # K+1 accelerations accepted
 
     def test_every_opening_fits_the_inflated_circle(self):
         self.assertGreater(1.7, 2 * (CFG.robot_radius + constant_tube_radius(60.0, CFG)))
@@ -312,7 +360,7 @@ class TestMeasuredQP(unittest.TestCase):
                                                               self.radii)
         self.assertTrue(on_slope.success)
         demand = np.hypot(on_slope.a[:, 0] + g * math.sin(slope), on_slope.a[:, 1])
-        self.assertLessEqual(demand.max(), MEASURED.mu_lo * g * math.cos(slope) / math.cos(math.pi / 16) + 1e-3)
+        self.assertLessEqual(demand.max(), MEASURED.slope_friction_radius(slope) + 1e-3)   # polygon inside the circle
         self.assertLessEqual(on_slope.a[:, 0].max(), MEASURED.uphill_limit(slope) + 1e-3)
         self.assertGreater(on_slope.a[0, 1], 1.0)                   # still corrects sideways
         flat = self.qp().solve(offset, self.x, self.a, self.yaw, MEASURED.robot_radius, self.radii)
@@ -386,8 +434,8 @@ class TestMeasuredQP(unittest.TestCase):
         self.assertTrue(sol.success)
         self.assertGreater(sol.slack_body.max(), 0.01)
         self.assertGreater(sol.slack_speed.max(), 0.01)
-        polygon_corner = MEASURED.accel_limit / math.cos(math.pi / 16)      # the 16-sided limit is outside the circle
-        self.assertLessEqual(np.linalg.norm(sol.a, axis=1).max(), polygon_corner + 1e-3)
+        # the 16-sided limit sits inside the circle: its corners touch it, so no command exceeds accel_limit
+        self.assertLessEqual(np.linalg.norm(sol.a, axis=1).max(), MEASURED.accel_limit + 1e-3)
 
 
 class TestClosedLoop(unittest.TestCase):
@@ -413,6 +461,14 @@ class TestClosedLoop(unittest.TestCase):
             p = p + c * v + (dt - c) * gain * cmd[:2] + 0.5 * d * dt * dt
             v = a * v + (1 - a) * gain * cmd[:2] + d * dt
         return reached, worst, tube, mid
+
+    def test_calibrated_defaults_track_without_a_push(self):
+        reached, worst, tube, mid = self.simulate(MidLayerConfig(), push=0.0)
+        self.assertTrue(reached)
+        self.assertAlmostEqual(tube, 0.372855, places=6)
+        self.assertLess(worst, tube)
+        self.assertEqual(mid.counters["qp_fallbacks"], 0)
+        self.assertEqual(mid.counters["tube_violations"], 0)
 
     def test_lqr_only_stays_in_the_tube(self):
         reached, worst, tube, mid = self.simulate(replace(CFG, use_qp=False))

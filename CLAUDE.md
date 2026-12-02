@@ -19,7 +19,7 @@ environment, data and learning).
    keeps the nominal trajectory instead), LQR feedback a_cmd = a_nom + K (x_meas − x_nom), converted to a velocity
    command that inverts the measured velocity lag (B3, revised Nov 26), plus yaw rate.
 3. **Low level**: Quadruped-PyMPC (`controllers/centroidal_nmpc_nominal_1_4.py` adds per-foot friction, wall
-   half-spaces and slope-aware cones). Friction cones use μ_lo per foot.
+   half-spaces and slope-aware cones). Friction cones use μ_lo per foot, as 16-face pyramids inside the true cone (B4).
 
 ## Fixed numbers and conventions
 
@@ -64,7 +64,7 @@ python -m trackA.reference.test_path_follower
 python -m controllers.test_1_4_hooks
 python -m planning.test_planner --scenario multi --no-plot
 python -m unittest discover -s planning -t . -p "test_*.py"   # planner, footprint, tube (about 40 s)
-python -m unittest trackA.mid_layer.test_mid_layer            # mid layer (43 tests)
+python -m unittest trackA.mid_layer.test_mid_layer            # mid layer (48 tests)
 ```
 
 Setup details and the PR review procedure are in `SETUP.md`.

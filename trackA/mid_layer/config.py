@@ -5,6 +5,9 @@ import numpy as np
 
 from planning.robot_footprint import three_circle_parameters
 
+POLYGON_SIDES = 16                             # the QP's polygons for its acceleration, slope friction and speed circles
+INSCRIBED = float(np.cos(np.pi / POLYGON_SIDES))  # face distance of a polygon whose corners sit on its circle
+
 
 @dataclass(frozen=True)
 class MidLayerConfig:
@@ -13,7 +16,7 @@ class MidLayerConfig:
     mu_lo: float = 0.3
     delta: float = 0.05
     gravity: float = 9.81
-    r0: float = 0.0                 # residual disturbance in P-norm units; 0 until task 2.5 calibrates it
+    r0: float = 0.21                # Task 2.5 residual disturbance allowance in P-norm units
 
     # Timing [s]. Both periods must be whole multiples of the simulation step.
     dt_fb: float = 0.02             # LQR, yaw and command update; must match the error model's dt
@@ -37,16 +40,17 @@ class MidLayerConfig:
     v_cmd_max_ramp: float = 0.45    # [m/s] commanding more than this on the ramp gains almost no speed
     w_max: float = 0.6              # [rad/s] yaw-rate command
     yaw_ref_rate: float = 0.5       # [rad/s] leaves 0.1 rad/s for yaw correction
+    plan_yaw: str = "path_tangent"  # "path_tangent": the plan turns the body along the path. "fixed": it keeps
+                                    # facing +x and side-steps, so A* never turns in place (narrower openings)
     k_yaw: float = 1.5              # [1/s] yaw gain, same as PathFollower
 
     # Response of Quadruped-PyMPC to a velocity command, v_dot = (k v_cmd - v) / tau, in the body frame.
-    # Measured by trackA/sim/step_test.py (trackA/results/step_test/summary.md). The lateral gain grows with speed,
-    # from 0.62 at 0.1 m/s to 0.77 at 0.3 m/s; this is its median.
-    tau_forward: float = 0.085
-    k_forward: float = 0.885
-    k_forward_ramp: float = 0.62    # on the 10 deg ramp with cones at 0.3
-    tau_lateral: float = 0.10
-    k_lateral: float = 0.707
+    # Linear velocity coefficients use the Task 2.5 refit (trackA/results/task25/summary.md).
+    tau_forward: float = 0.2003193736981653
+    k_forward: float = 0.8210025935122667
+    k_forward_ramp: float = 0.5378087343674192
+    tau_lateral: float = 0.3444636989155433
+    k_lateral: float = 0.8679286431838051
     k_yaw_rate: float = 0.867
     conversion: str = "lag_inverse" # "lag_inverse" or "b3" (v_cmd = v_meas + dt * a_cmd)
 
@@ -69,6 +73,8 @@ class MidLayerConfig:
             raise ValueError("conversion must be 'lag_inverse' or 'b3'")
         if self.footprint not in ("three_circle", "single_circle"):
             raise ValueError("footprint must be 'three_circle' or 'single_circle'")
+        if self.plan_yaw not in ("path_tangent", "fixed"):
+            raise ValueError("plan_yaw must be 'path_tangent' or 'fixed'")
         if self.qp_start not in ("measured", "carried"):
             raise ValueError("qp_start must be 'measured' or 'carried'")
         if self.eps_yaw < 0.0:
@@ -114,11 +120,23 @@ class MidLayerConfig:
 
     @property
     def accel_limit(self) -> float:
+        """Radius of the overall acceleration circle; the QP's 16-sided polygon sits inside it (faces at INSCRIBED)."""
         return (self.mu_plan - self.delta) * self.gravity
 
     @property
     def turn_limit(self) -> float:
+        """Sideways (turn) limit across the reference velocity. A slab, so it needs no inscribing."""
         return (self.mu_lo - self.delta) * self.gravity
 
+    def slope_friction_radius(self, theta: float) -> float:
+        """mu_lo g cos(theta): the friction circle on a slope. The measured-state QP limits ||(a_x + g sin(theta), a_y)||
+        to it with a 16-sided polygon inside the circle. No delta here: with delta the uphill limit fell to 0.67 m/s^2
+        at 10 deg, and after a barrier push the measured QP could not climb out of a backward slide on the ramp
+        (trackA/plans/friction_limits.md, Results)."""
+        return self.mu_lo * self.gravity * float(np.cos(theta))
+
     def uphill_limit(self, theta: float) -> float:
-        return (self.mu_lo * np.cos(theta) - np.sin(theta)) * self.gravity
+        """Largest uphill acceleration: the +x face of that inscribed slope polygon, used by both start modes and by
+        the planner: (mu_lo cos(theta) cos(pi/16) - sin(theta)) g = 1.14 m/s^2 at 10 deg with mu_lo 0.3. Decision A3.5's
+        rule (mu_lo cos(theta) - sin(theta)) g = 1.19 m/s^2 is the circle's; the polygon's face is slightly inside it."""
+        return self.slope_friction_radius(theta) * INSCRIBED - self.gravity * float(np.sin(theta))

@@ -8,9 +8,13 @@ Each test builds one MPC input (Go2 standing, all four feet in stance), solves, 
   2. Friction per timestep: FL at 0.05 on only half the horizon caps only those stages.
   3. Wall: a wall in front of the robot (world frame, robot not at the origin) stops the predicted CoM.
   4. Slopes: surface_frame is orthonormal and matches the closed forms; the cone rows reject standing on a slope
-     steeper than atan(mu); in the solver, the world-vertical cone breaks the true (surface-frame) friction limit
-     when pushing uphill and the slope cone does not, for a ramp in x and one in y.
-  5. Default: with no set_friction / set_walls / set_slope the solution matches upstream's nominal MPC.
+     steeper than atan(mu cos(pi/8)); in the solver, the world-vertical cone breaks the true (surface-frame) friction
+     limit when pushing uphill and the slope cone does not, for a ramp in x and one in y.
+     4d. The 16-face pyramid, row by row: a tangential force below mu cos(pi/16) passes in every direction and one above
+     mu fails in every direction, on flat ground and on a ramp (upstream's 4 faces let sqrt(2) mu through diagonally).
+  5. Default: with no set_friction / set_walls / set_slope, and away from the friction limit, the solution matches
+     upstream's nominal MPC. At the limit they differ on purpose: upstream's 4-face pyramid allows more friction.
+Friction ratios below are the true ones, ||f_tangential|| / f_normal.
 """
 import time
 
@@ -23,7 +27,7 @@ cfg.mpc_params["use_RTI"] = False  # one full SQP solve per call, so each test s
 
 from quadruped_pympc.controllers.gradient.nominal.centroidal_nmpc_nominal import Acados_NMPC_Nominal  # noqa: E402
 
-from controllers.centroidal_nmpc_nominal_1_4 import PerFootFrictionWallNMPC, surface_frame  # noqa: E402
+from controllers.centroidal_nmpc_nominal_1_4 import FRICTION_FACES, PerFootFrictionWallNMPC, surface_frame  # noqa: E402
 
 N = cfg.mpc_params["horizon"]
 HEIGHT = 0.27  # [m] Go2 nominal CoM height
@@ -61,8 +65,8 @@ def solve(mpc, p0=(0.0, 0.0), v_ref=(0.0, 0.0), n_solves=10):
 
 
 def ratio(grf):
-    """Friction-pyramid ratio max(|f_x|, |f_y|) / f_z per stage and foot, shape (N, 4)."""
-    return np.max(np.abs(grf[..., :2]), axis=-1) / np.maximum(grf[..., 2], 1e-6)
+    """True friction ratio ||(f_x, f_y)|| / f_z per stage and foot on flat ground, shape (N, 4)."""
+    return np.linalg.norm(grf[..., :2], axis=-1) / np.maximum(grf[..., 2], 1e-6)
 
 
 def frame(sx, sy):
@@ -71,12 +75,12 @@ def frame(sx, sy):
 
 
 def surface_ratio(grf, slope):
-    """True friction ratio max(|f.t|, |f.b|) / f.n in each foot's surface frame, shape (N, 4). slope: (4, 2)."""
+    """True friction ratio ||(f.t, f.b)|| / f.n in each foot's surface frame, shape (N, 4). slope: (4, 2)."""
     out = np.zeros(grf.shape[:2])
     for leg in range(4):
         n, t, b = frame(*slope[leg])
         f = grf[:, leg]
-        out[:, leg] = np.maximum(np.abs(f @ t), np.abs(f @ b)) / np.maximum(f @ n, 1e-6)
+        out[:, leg] = np.hypot(f @ t, f @ b) / np.maximum(f @ n, 1e-6)
     return out
 
 
@@ -173,14 +177,15 @@ def main():
                           f"max error vs closed forms / orthonormality {err:.1e}"))
 
     # 4b. cone rows, evaluated directly: a purely vertical force F on a 10 deg slope (tan 10deg = 0.176) is only
-    #     allowed when mu >= 0.176. Uphill face = row 0 (+t) for an x slope, row 1 (+b) for a y slope.
+    #     allowed when mu cos(pi/8) >= 0.176, i.e. mu >= 0.19. Uphill face = face 0 (+t) for an x slope and face
+    #     FRICTION_FACES / 4 (+b) for a y slope.
     expr, ubu, lbu = mpc.create_friction_cone_constraints()
     m = mpc.centroidal_model
     rows = cs.Function("cone_rows", [m.inputs, m.mu_feet, m.slope_feet], [expr])
     u = np.zeros(24)
     u[12:24] = np.tile([0.0, 0.0, 30.0], 4)   # 30 N straight up on every foot
     ok, lines = True, []
-    for name, slope, row in (("x", (np.tan(th), 0.0), 0), ("y", (0.0, np.tan(th)), 1)):
+    for name, slope, row in (("x", (np.tan(th), 0.0), 0), ("y", (0.0, np.tan(th)), FRICTION_FACES // 4)):
         for mu_val, should_hold in ((0.15, False), (0.25, True)):
             h = np.array(rows(u, mu_val * np.ones(4), np.tile(slope, 4))).ravel()
             holds = bool(np.all(h <= ubu + 1e-9) and np.all(h >= lbu - 1e-9))
@@ -189,6 +194,30 @@ def main():
     h_flat = np.array(rows(u, 0.15 * np.ones(4), np.zeros(8))).ravel()
     ok &= bool(np.all(h_flat <= ubu + 1e-9) and np.all(h_flat >= lbu - 1e-9))   # flat ground: always fine
     results.append(report("slope cone rows", ok, "; ".join(lines)))
+
+    # 4d. the inscribed pyramid, row by row, in 72 tangential directions on flat ground and on a 10 deg x ramp:
+    #     a friction ratio just below mu cos(pi/F) must pass in every direction, one just above mu must fail in every
+    #     direction. Upstream's 4-face pyramid would pass ratio sqrt(2) mu at 45 degrees.
+    mu_val, f_n = 0.3, 40.0
+    inner, outer = mu_val * np.cos(np.pi / FRICTION_FACES) * (1 - 1e-6), mu_val * (1 + 1e-6)
+    worst_inner, worst_outer = -np.inf, np.inf
+    for slope in ((0.0, 0.0), (np.tan(th), 0.0)):
+        n, t, b = frame(*slope)
+        for phi in np.linspace(0.0, 2 * np.pi, 72, endpoint=False):
+            for r_tan, is_inner in ((inner, True), (outer, False)):
+                f = f_n * (n + r_tan * (np.cos(phi) * t + np.sin(phi) * b))
+                u[12:24] = np.tile(f, 4)
+                h = np.array(rows(u, mu_val * np.ones(4), np.tile(slope, 4))).ravel()
+                faces_max = max(h[leg * (FRICTION_FACES + 1):leg * (FRICTION_FACES + 1) + FRICTION_FACES].max()
+                                for leg in range(4))
+                if is_inner:
+                    worst_inner = max(worst_inner, faces_max)    # must stay <= 0
+                else:
+                    worst_outer = min(worst_outer, faces_max)    # must stay > 0
+    results.append(report(
+        f"{FRICTION_FACES}-face pyramid rows", worst_inner <= 1e-9 and worst_outer > 0.0,
+        f"mu {mu_val}: ratio {inner:.4f} passes in all 72 directions (worst face {worst_inner:+.2e} N), "
+        f"ratio {outer:.4f} fails in all (least violated face {worst_outer:+.2e} N)"))
 
     # 4c. in the solver: robot asked to accelerate uphill on a 10 deg slope with mu 0.3. The world-vertical cone
     #     (no set_slope) lets the force lean further uphill than the slope allows; the slope cone keeps it inside.
@@ -208,12 +237,21 @@ def main():
     mpc.set_slope(None)
     mpc.set_friction(None)
 
-    # 5. default behaviour equals upstream (same config mu on all feet, no walls, flat)
+    # 5. default behaviour equals upstream (same config mu on all feet, no walls, flat) away from the friction limit.
+    #    A gentle diagonal request (friction ratio about 0.25) keeps every foot inside both pyramids; at the limit they
+    #    differ on purpose. Even 0.3 m/s sideways already drives upstream to its limit (ratio 0.50).
+    v_gentle = (0.05, 0.05)
     upstream = Acados_NMPC_Nominal()
-    g_up = solve(upstream, v_ref=v_side, n_solves=30)  # fully converged: ours still carries the wall tests' history
-    g_ours = solve(mpc, v_ref=v_side, n_solves=30)
-    results.append(report("defaults match upstream", np.allclose(g_up, g_ours, atol=1e-2),
-                          f"max |dGRF| {np.abs(g_up - g_ours).max():.2e} N"))
+    g_up = solve(upstream, v_ref=v_gentle, n_solves=30)  # fully converged: ours still carries the wall tests' history
+    g_ours = solve(mpc, v_ref=v_gentle, n_solves=30)
+    mu_cfg = float(cfg.mpc_params["mu"])
+    inside = max(ratio(g_up).max(), ratio(g_ours).max()) < mu_cfg * np.cos(np.pi / FRICTION_FACES) - TOL
+    results.append(report("defaults match upstream away from the friction limit",
+                          # 0.05 N: with 16 faces the extra inactive rows still move the converged solution by
+                          # about 0.02 N (0.05% of the foot forces)
+                          inside and np.allclose(g_up, g_ours, atol=5e-2),
+                          f"max |dGRF| {np.abs(g_up - g_ours).max():.2e} N; max friction ratio "
+                          f"{max(ratio(g_up).max(), ratio(g_ours).max()):.3f} (limit {mu_cfg * np.cos(np.pi / FRICTION_FACES):.3f})"))
 
     # solve time
     times = []

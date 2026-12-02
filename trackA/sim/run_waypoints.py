@@ -93,6 +93,19 @@ def spawn_with_jitter(env, start, course: Course, seed):
     return float(dx), float(dy), float(dyaw)
 
 
+def spawn_at_pose(env, pose, course: Course):
+    """Place the robot exactly at pose = (x, y, yaw) in the world frame (e.g. trackC.start_pose.sample_start), at the
+    keyframe's height above the surface there. Same placement as spawn_with_jitter, with no jitter."""
+    x, y, yaw = (float(v) for v in pose)
+    env.reset(random=False)
+    qpos, qvel = env.mjData.qpos.copy(), np.zeros_like(env.mjData.qvel)
+    qpos[0], qpos[1] = x, y
+    qpos[2] += course.z(x)
+    rot = Rotation.from_euler("z", yaw) * Rotation.from_quat(np.roll(qpos[3:7], -1))
+    qpos[3:7] = np.roll(rot.as_quat(), 1)
+    env.reset(qpos=qpos, qvel=qvel)
+
+
 class SolveRecorder:
     """Wraps the MPC's compute_control to record every solve: sim time, wall-clock solve time, acados status, GRFs.
 
@@ -204,6 +217,12 @@ def make_waypoints(kind: str, start, goal, amplitude: float = 1.0, n_legs: int =
     raise ValueError(f"unknown path kind: {kind}")
 
 
+def foot_friction(friction_map, feet_pos) -> np.ndarray:
+    """mu_lo of FL, FR, RL, RR at each foot's current plan-view position, from friction_map.query_many."""
+    xy = np.array([np.asarray(feet_pos[leg], dtype=float)[:2] for leg in LEGS_ORDER])
+    return np.asarray(friction_map.query_many(xy)[1], dtype=float)
+
+
 def foot_slopes(course: Course, feet_pos) -> np.ndarray:
     """Terrain slope (dz/dx, dz/dy) under FL, FR, RL, RR, shape (4, 2), for the perfoot MPC's friction cone.
 
@@ -222,7 +241,8 @@ def foot_slopes(course: Course, feet_pos) -> np.ndarray:
 def run(course_path: str, path_kind: str = "straight", v_ref: float = 0.4, timeout: float = 60.0,
         render: bool = True, log_dir: str = "data/run_waypoints", plot: bool = False,
         mpc_kind: str = "upstream", walls=None, mu_feet=None, seed=None, tag: str | None = None,
-        slope_cone: bool = True, follower_factory=None, push=None) -> dict:
+        slope_cone: bool = True, follower_factory=None, push=None, start_pose=None, path=None,
+        friction_map=None) -> dict:
     """mpc_kind 'perfoot' uses controllers.centroidal_nmpc_nominal_1_4 (step 1.4); walls are CoM half-spaces
     [a_x, a_y, b] (a_x x + a_y y <= b, world frame) and mu_feet the friction of FL, FR, RL, RR.
     slope_cone (perfoot only): build each foot's friction cone on the terrain slope under it; False keeps the
@@ -233,10 +253,18 @@ def run(course_path: str, path_kind: str = "straight", v_ref: float = 0.4, timeo
     channels come from its optional log_keys and log_row().
     push: list of (t_start, t_end, a_x, a_y), or a callable t -> (a_x, a_y): horizontal force on the base of
     robot mass * a [m/s^2].
+    start_pose: (x, y, yaw) to spawn at exactly, world frame (for example trackC.start_pose.sample_start); it replaces
+    the course start and the seed's jitter. path: (N, 2) waypoints for the PathFollower instead of path_kind. Both
+    default to None, which keeps the behavior and log keys from before they existed.
+    friction_map (perfoot only): an object with query_many(xy) -> (mu_plan, mu_lo), such as
+    trackC.friction_map.PriorFrictionMap. Each step every foot's cone gets mu_lo at that foot's current position
+    (held over the horizon; footholds a swing foot is heading to are not looked up yet). It overrides mu_feet.
     Returns the summary dict, with 'log' set to the path of the saved .npz."""
     course_cfg = yaml.safe_load(open(course_path))
     scene = course_cfg["name"]
     start, goal = course_cfg["course"]["start"], course_cfg["course"]["goal"]
+    if start_pose is not None:
+        start = [float(start_pose[0]), float(start_pose[1])]
 
     # Settings go on the config module from here; Quadruped-PyMPC's own files are never edited (SETUP.md).
     cfg.simulation_params["scene"] = scene
@@ -259,17 +287,25 @@ def run(course_path: str, path_kind: str = "straight", v_ref: float = 0.4, timeo
     if cfg.qpos0_js is not None:  # some robots need a different zero joint configuration
         env.mjModel.qpos0 = np.concatenate((env.mjModel.qpos0[:7], cfg.qpos0_js))
     course = Course(course_cfg["course"])   # world-frame geometry: surface height z(x), wall faces
-    jitter = spawn_with_jitter(env, start, course, seed)
+    if start_pose is not None:
+        spawn_at_pose(env, start_pose, course)
+        jitter = None
+    else:
+        jitter = spawn_with_jitter(env, start, course, seed)
 
     spawn_xy = env.base_pos[:2].copy()
     print(f"spawn: xy ({spawn_xy[0]:+.3f}, {spawn_xy[1]:+.3f}) m, yaw {np.rad2deg(env.base_ori_euler_xyz[2]):+.1f} deg"
           + (f"  (seed {seed}: jitter dx {jitter[0]:+.3f}, dy {jitter[1]:+.3f}, dyaw {np.rad2deg(jitter[2]):+.1f} deg)"
-             if seed is not None else ""))
+             if seed is not None and jitter is not None else "")
+          + ("  (start pose given)" if start_pose is not None else ""))
     if np.linalg.norm(spawn_xy - np.asarray(start)) > 0.2:
         print(f"warning: robot spawned at {spawn_xy}, course start is {start}")
 
     if follower_factory is None:
-        waypoints = make_waypoints(path_kind, start, goal, y_center=course.yc)
+        if path is not None:
+            waypoints = np.asarray(path, dtype=float)
+        else:
+            waypoints = make_waypoints(path_kind, start, goal, y_center=course.yc)
         follower = PathFollower(waypoints, v_ref=v_ref)
     else:
         build_lock.close()          # planning can take minutes and needs no shared files
@@ -304,6 +340,7 @@ def run(course_path: str, path_kind: str = "straight", v_ref: float = 0.4, timeo
 
     # Step 1.4: swap in the MPC with per-foot friction and CoM walls (SETUP.md: swap after the wrapper is built)
     slope_mpc = None                # the MPC to give per-foot terrain slopes every step, if any
+    friction_mpc = None             # the MPC to give per-foot friction from friction_map every step, if any
     if mpc_kind == "perfoot":
         from controllers.centroidal_nmpc_nominal_1_4 import PerFootFrictionWallNMPC
         mpc = PerFootFrictionWallNMPC()
@@ -311,11 +348,12 @@ def run(course_path: str, path_kind: str = "straight", v_ref: float = 0.4, timeo
         mpc.set_walls(walls)        # None: no walls
         wrapper.srbd_controller_interface.controller = mpc
         slope_mpc = mpc if slope_cone else None
+        friction_mpc = mpc if friction_map is not None else None
         print(f"MPC: per-foot friction {mu_feet if mu_feet is not None else cfg.mpc_params['mu']}, "
               f"CoM walls (a_x, a_y, b) {walls if walls else 'none'}, "
               f"friction cone {'on the terrain slope' if slope_cone else 'world-vertical (--flat-cone)'}")
-    elif walls or mu_feet is not None or not slope_cone:
-        raise ValueError("--wall, --mu and --flat-cone need --mpc perfoot")
+    elif walls or mu_feet is not None or not slope_cone or friction_map is not None:
+        raise ValueError("--wall, --mu, --flat-cone and a friction map need --mpc perfoot")
 
     build_lock.close()              # scene and solvers are built
 
@@ -393,6 +431,8 @@ def run(course_path: str, path_kind: str = "straight", v_ref: float = 0.4, timeo
 
         if slope_mpc is not None:   # stored only; the MPC reads it at its next solve
             slope_mpc.set_slope(foot_slopes(course, feet_pos))
+        if friction_mpc is not None:
+            friction_mpc.set_friction(foot_friction(friction_map, feet_pos))
 
         tau = wrapper.compute_actions(
             com_pos, base_pos, base_lin_vel, base_ori_euler_xyz, base_ang_vel,
