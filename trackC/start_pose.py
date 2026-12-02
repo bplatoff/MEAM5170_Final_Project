@@ -2,7 +2,7 @@
 
 Start pose. Each course file has a `start_zone` on the lower flat:
 
-    start_zone: {x: [0.8, 1.2], y: [0.9, 2.1], yaw_deg: 15}
+    start_zone: {x: [0.9, 1.2], y: [0.9, 2.1], yaw_deg: 15}
 
 `sample_start(cfg, seed)` draws x, y and yaw uniformly from it. The start seed is its own number, separate from the
 friction seed, so the batch runner can vary one while holding the other. The zone is checked once when the course is
@@ -16,11 +16,14 @@ planner's A* (full tube, yaw-rate limit) found no way to line up with the openin
 Footprint clearance. The robust planner keeps each of the three footprint circles (A2.1) at least
 ROBUST_CIRCLE_CLEARANCE from every wall:
 
-    circle radius 0.194 + safety margin 0.05 + tube 0.263 + heading allowance 0.023  =  0.53 m
+    circle radius 0.194 + safety margin 0.05 + tube 0.373 + heading allowance 0.023  =  0.64 m
 
 The circles sit at 0 and +-0.233 m along the body axis, so with the robot facing along x the CoM must be
-0.233 + 0.53 = 0.763 m from the back and end walls, and 0.53 m from the side walls. Start zones and goals are
-checked against this for every yaw they can have. The tube and heading terms are provisional until task 2.5.
+0.233 + 0.64 = 0.873 m from the back and end walls, and 0.64 m from the side walls. Start zones and goals are
+checked against this for every yaw they can have. The tube is the plan B global tube from task 2.5
+(trackA/results/task25/summary.md: mu_plan 0.5, mu_lo 0.3, r0 0.21 -> 0.372855 m), which is what
+trackA.mid_layer.planner_adapter.constant_tube_radius returns; test_course_spec checks the two agree. It moved the
+start zone from x >= 0.8 to x >= 0.9 m on Dec 2.
 """
 import math
 from dataclasses import dataclass
@@ -31,7 +34,7 @@ from planning.robot_footprint import three_circle_parameters
 
 ROBOT_LENGTH, ROBOT_WIDTH = 0.7, 0.31                 # same box as the planner's footprint
 PLAN_SAFETY_MARGIN = 0.05                             # A2.3
-ROBUST_TUBE_RADIUS = 0.263                            # constant tube at mu_plan 0.5, mu_lo 0.3 (Jacob's 2.4 runs)
+ROBUST_TUBE_RADIUS = 0.373                            # plan B global tube (task 2.5: 0.372855 m), rounded up
 HEADING_ALLOWANCE = 0.233 * 0.10                      # 0.233 m lever arm x eps_psi 0.10 rad, until 2.5 measures it
 CIRCLE_OFFSETS, CIRCLE_RADIUS = three_circle_parameters(ROBOT_LENGTH, ROBOT_WIDTH)
 ROBUST_CIRCLE_CLEARANCE = CIRCLE_RADIUS + PLAN_SAFETY_MARGIN + ROBUST_TUBE_RADIUS + HEADING_ALLOWANCE

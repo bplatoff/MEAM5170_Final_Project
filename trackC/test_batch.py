@@ -50,7 +50,7 @@ class Matrix(unittest.TestCase):
     def test_controller_settings_match_the_decisions(self):
         self.assertEqual(CONTROLLERS["nominal"]["cone_mu"], 0.5)
         self.assertEqual(CONTROLLERS["robust_follower"]["cone_mu"], 0.3)          # mu_lo prior (B2, B4)
-        self.assertAlmostEqual(CONTROLLERS["robust_follower"]["tube_margin"], 0.263 + 0.0233, places=3)
+        self.assertAlmostEqual(CONTROLLERS["robust_follower"]["tube_margin"], 0.373 + 0.0233, places=3)
 
     def test_unavailable_controller_is_refused(self):
         with self.assertRaises(SystemExit):
