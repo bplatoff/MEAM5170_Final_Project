@@ -5,7 +5,7 @@
 Called by trackC.batch, one process per job, so a crashed or hung simulation never takes the sweep down. Two kinds
 of job, set by the controller's `follower` in trackC.batch.CONTROLLERS:
 
-  path      nominal, robust_follower: the PathFollower on the path planned in the batch's planning phase
+  path      robust_follower (and the retired nominal): the PathFollower on the path planned in the batch's planning phase
   midlayer  robust: the mid-layer tube MPC (QP + LQR, Jacob's task 2.4) on a plan from
             trackA.mid_layer.planner_adapter, made here from the spawn pose. Same settings as
             `python -m trackA.sim.run_midlayer --controller tube --sampled-start` (Jacob's stage 2.6 runs). The plan's

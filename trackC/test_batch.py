@@ -40,12 +40,12 @@ class Matrix(unittest.TestCase):
         self.assertEqual(parse_gaps(None), [None])
 
     def test_every_controller_gets_the_same_seeds_and_ids_are_unique(self):
-        jobs = build_jobs(["nominal", "robust_follower"], ["low", "high"], [0.8, 1.0], range(20))
+        jobs = build_jobs(["nominal_mpc", "robust"], ["low", "high"], [0.8, 1.0], range(20))
         self.assertEqual(len(jobs), 2 * 2 * 2 * 20)
         self.assertEqual(len({j["id"] for j in jobs}), len(jobs))
         by_ctrl = {c: sorted((j["variant"], j["gap"], j["seed"]) for j in jobs if j["controller"] == c)
-                   for c in ("nominal", "robust_follower")}
-        self.assertEqual(by_ctrl["nominal"], by_ctrl["robust_follower"])
+                   for c in ("nominal_mpc", "robust")}
+        self.assertEqual(by_ctrl["nominal_mpc"], by_ctrl["robust"])
 
     def test_controller_settings_match_the_decisions(self):
         self.assertEqual(CONTROLLERS["nominal"]["cone_mu"], 0.5)
@@ -56,13 +56,17 @@ class Matrix(unittest.TestCase):
         with self.assertRaises(SystemExit):
             build_jobs(["learned"], [None], [None], [0])
 
+    def test_retired_nominal_is_refused_but_keeps_its_settings(self):
+        with self.assertRaisesRegex(SystemExit, "retired"):
+            build_jobs(["nominal"], [None], [None], [0])
+        self.assertEqual(CONTROLLERS["nominal"]["follower"], "path")
+
     def test_robust_runs_the_mid_layer_at_mu_lo(self):
         (job,) = build_jobs(["robust"], ["low"], [1.35], [0])
         self.assertEqual(job["follower"], "midlayer")
         self.assertEqual(job["cone_mu"], 0.3)
         self.assertIsNone(job["tube_margin"])                                  # set by the mid layer's own plan
-        self.assertEqual({j["follower"] for j in build_jobs(["nominal", "robust_follower"], [None], [None], [0])},
-                         {"path"})
+        self.assertEqual({j["follower"] for j in build_jobs(["robust_follower"], [None], [None], [0])}, {"path"})
 
     def test_nominal_mpc_is_robust_without_the_tube(self):
         robust, nominal_mpc = build_jobs(["robust", "nominal_mpc"], ["low"], [1.35], [0])

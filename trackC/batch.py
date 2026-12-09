@@ -1,7 +1,7 @@
 """Batch runner (task 2.3g, decision C2): seeded trials over courses, gap widths, variants and controllers.
 
     python -m trackC.batch --course trackC/courses/mixed_v1.yaml --gaps 0.6:1.1:0.1 --variants low high \\
-        --seeds 20 --controllers nominal robust_follower --workers 3
+        --seeds 20 --controllers nominal_mpc robust --workers 3
     python -m trackC.batch --resume data/batch/<timestamp>          # run only the jobs without a result
     python -m trackC.batch --summarize data/batch/<timestamp> --publish results/batch/<name>
 
@@ -10,7 +10,7 @@ values and the start pose, from separate generators (A1.1); every controller get
 identical terrain and starts. Steps:
 
   1. scenes   build each (gap, variant, seed) scene once, in this process, and install it only if it changed
-  2. plans    path controllers (nominal, robust_follower): plan each (planning profile, gap, seed) once, in
+  2. plans    path controllers (robust_follower, and the retired nominal): plan each (planning profile, gap, seed) once, in
               parallel: footprint and start yaw per A2.3 and Austin's config_for_initial_yaw, inflated by the
               controller's tube. No route -> "no feasible plan". The mid-layer controllers (robust, and
               nominal_mpc, the same with no tube) plan inside their own job with Jacob's planner_adapter, as his
@@ -48,9 +48,12 @@ REPO = Path(__file__).resolve().parents[1]
 # Controllers. `available: False` ones are listed so the matrix and summaries already know them; they raise a clear
 # error until their pieces land. cone_mu is the friction every foot's MPC cone uses; tube_margin inflates the plan.
 # follower "path": PathFollower on a path planned in step 2. "midlayer": the tube mid layer, planned in its job.
+# `retired` ones keep their settings, so old runs still resume and summarize, but new sweeps refuse them; delete the
+# key to run one again.
 CONTROLLERS = {
     "nominal": dict(
         available=True, follower="path", cone_mu=MU_NOMINAL, tube_margin=0.0, v_ref=0.4,
+        retired="replaced by nominal_mpc (Dec 9, 2026), the robust mid layer without the tube",
         note="stage 1: per-foot MPC with cones at 0.5, path follower on a plan with no tube"),
     "robust_follower": dict(
         available=True, follower="path", cone_mu=PriorFrictionMap().mu_lo,
@@ -94,6 +97,8 @@ def build_jobs(controllers, variants, gaps, seeds) -> list:
     jobs = []
     for ctrl in controllers:
         spec = CONTROLLERS[ctrl]
+        if spec.get("retired"):
+            raise SystemExit(f"controller '{ctrl}' is retired: {spec['retired']}")
         if not spec["available"]:
             raise SystemExit(f"controller '{ctrl}' is not available yet: needs {spec['needs']}")
         for variant in variants:
@@ -506,7 +511,7 @@ def main():
     ap.add_argument("--variants", nargs="*", choices=["low", "high"], default=None)
     ap.add_argument("--seeds", type=int, default=20, help="seeds 0..N-1 (20 per gap width, as decided)")
     ap.add_argument("--seed-list", type=int, nargs="*", default=None, help="explicit seeds instead of --seeds")
-    ap.add_argument("--controllers", nargs="+", default=["nominal", "robust_follower"], choices=list(CONTROLLERS))
+    ap.add_argument("--controllers", nargs="+", default=["nominal_mpc", "robust"], choices=list(CONTROLLERS))
     ap.add_argument("--timeout", type=float, default=150.0, help="simulated seconds per run")
     ap.add_argument("--wall-timeout", type=float, default=3600.0, help="wall-clock seconds before a job is killed")
     ap.add_argument("--workers", type=int, default=2)

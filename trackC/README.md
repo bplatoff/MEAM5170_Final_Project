@@ -131,7 +131,7 @@ obstacle on the ramp stands 0.40 m above the surface on its uphill side and 0.50
 
 ```bash
 python -m trackC.batch --course trackC/courses/mixed_v1.yaml --gaps 0.6:1.1:0.1 --variants low high \
-    --seeds 20 --controllers nominal robust_follower --workers 2
+    --seeds 20 --controllers nominal_mpc robust --workers 2
 python -m trackC.batch --resume data/batch/<timestamp>               # finish an interrupted sweep
 python -m trackC.batch --summarize data/batch/<timestamp> --publish results/batch/<name>
 ```
@@ -145,10 +145,13 @@ Controllers available now:
 
 | Name | Plan | Low level | Notes |
 |---|---|---|---|
-| `nominal` | No tube | Per-foot MPC, cones 0.5, path follower at 0.4 m/s | Stage 1 baseline |
 | `robust_follower` | Full tube (0.373 + 0.023 m) | Per-foot MPC, cones at mu_lo = 0.3, path follower at 0.2 m/s | Interim robust: no tube feedback |
 | `robust` | Jacob's `planner_adapter`, inflated by its own tube | Mid-layer tube MPC (QP + LQR) on per-foot MPC, cones at mu_lo = 0.3 | Planned inside the job from the spawn pose; settings as `run_midlayer --controller tube` |
 | `nominal_mpc` | `planner_adapter` with no tube (footprint + 0.05 m + heading allowance) | Same mid layer and cones as `robust`, no tube tightening in the QP | `robust` with only the tube removed (`MidLayerConfig.use_tube = False`); tube metrics are against the tube `robust` would use |
+
+Retired: `nominal` (stage 1 baseline: no tube, per-foot MPC with cones at 0.5, path follower at 0.4 m/s), replaced by
+`nominal_mpc` on Dec 9, 2026. Its settings stay in `CONTROLLERS`, so old runs still resume and summarize, but new sweeps
+refuse it; delete its `retired` key in `trackC/batch.py` to run it again.
 
 `learned` (3.3) and `oracle` are listed but refused until their pieces land. `batch_sim.py` runs one job: it calls
 `run_waypoints.run()` with the job's start pose and either the planned path (path controllers) or the mid layer
