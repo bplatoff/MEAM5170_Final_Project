@@ -5,11 +5,13 @@
 Called by trackC.batch, one process per job, so a crashed or hung simulation never takes the sweep down. Two kinds
 of job, set by the controller's `follower` in trackC.batch.CONTROLLERS:
 
-  path      nominal, robust_follower: the PathFollower on the path planned in the batch's planning phase
+  path      robust_follower (and the retired nominal): the PathFollower on the path planned in the batch's planning phase
   midlayer  robust: the mid-layer tube MPC (QP + LQR, Jacob's task 2.4) on a plan from
             trackA.mid_layer.planner_adapter, made here from the spawn pose. Same settings as
             `python -m trackA.sim.run_midlayer --controller tube --sampled-start` (Jacob's stage 2.6 runs). The plan's
             reference and tube are saved next to the log for the poster figures.
+            nominal_mpc: the same with the job's use_tube = False (no plan inflation or QP tightening by the tube).
+            Its tube metrics are measured against the tube robust would have planned with, not its own zero tube.
 
 Both call trackA.sim.run_waypoints.run() with the job's start pose; run() holds its own build lock while the scene and
 acados solvers are built, so parallel jobs are safe.
@@ -72,8 +74,9 @@ def narrowest_opening(geometry):
 
 
 def footprint_check(course_file, cfg):
-    """Reason the robust footprint cannot pass the course, or None. Each footprint circle must clear both sides of an
-    opening by radius + safety margin + tube + heading margin, so an opening narrower than twice that has no plan.
+    """Reason the mid layer's footprint cannot pass the course, or None. Each footprint circle must clear both sides of
+    an opening by radius + safety margin + tube + heading margin (tube 0 when cfg.use_tube is False), so an opening
+    narrower than twice that has no plan.
     Checked before planning because the planner does not give up quickly there: A* fails, the corridor warm start
     takes over, and IPOPT can run for more than half an hour on a problem with no solution."""
     from trackA.mid_layer.planner_adapter import constant_tube_radius, load_course
@@ -81,7 +84,7 @@ def footprint_check(course_file, cfg):
     need = 2.0 * (cfg.robot_radius + tube + cfg.heading_margin)    # robot_radius includes the safety margin
     width, x = narrowest_opening(load_course(course_file))
     if width < need:
-        return (f"opening at x = {x:.2f} m is {width:.3f} m wide; the robust footprint needs {need:.3f} m "
+        return (f"opening at x = {x:.2f} m is {width:.3f} m wide; the footprint needs {need:.3f} m "
                 f"(2 x (circle with margin {cfg.robot_radius:.3f} + tube {tube:.3f} + heading "
                 f"{cfg.heading_margin:.3f})); not planned")
     return None
@@ -90,10 +93,11 @@ def footprint_check(course_file, cfg):
 def simulate_midlayer(job: dict):
     from trackA.mid_layer.config import MidLayerConfig
     from trackA.mid_layer.controller import TubeMidLayer
-    from trackA.mid_layer.planner_adapter import NoFeasiblePlan, plan_for_course
+    from trackA.mid_layer.planner_adapter import NoFeasiblePlan, constant_tube_radius, plan_for_course
     from trackA.sim.run_waypoints import run
 
-    cfg = replace(MidLayerConfig(), use_qp=True)          # run_midlayer --controller tube, everything else default
+    # run_midlayer --controller tube, everything else default; nominal_mpc turns the tube off
+    cfg = replace(MidLayerConfig(), use_qp=True, use_tube=job.get("use_tube", True))
     reason = footprint_check(job["course_file"], cfg)
     if reason:
         return None, dict(plan_failure=reason)
@@ -112,8 +116,10 @@ def simulate_midlayer(job: dict):
     except NoFeasiblePlan as err:
         return None, dict(plan_failure=str(err))
     plan = store["plan"]
+    # The tube the tube metrics compare against: the plan's own, or for nominal_mpc the one robust would have used
+    metrics_tube = plan.tube_radius if cfg.use_tube else constant_tube_radius(plan.T, replace(cfg, use_tube=True))
     extra = dict(tube_margin=plan.tube_radius + cfg.heading_margin, plan_tube=plan.tube_radius,
-                 plan_file=job["plan_out"], plan_T=plan.T,
+                 metrics_tube=metrics_tube, use_tube=cfg.use_tube, plan_file=job["plan_out"], plan_T=plan.T,
                  plan_attempts=plan.attempts, plan_clearance=plan.min_clearance,
                  plan_seed=plan.info.get("seed"), plan_friction_mu=plan.info.get("friction_mu"))
     return summary, extra
@@ -135,7 +141,7 @@ def main(job_path: str):
             job = dict(job, **{k: v for k, v in extra.items() if k == "tube_margin"})
             result = run_metrics(log, cfg, job)
             if job.get("follower") == "midlayer":
-                result.update(tube_metrics(log, extra["plan_tube"]))
+                result.update(tube_metrics(log, extra["metrics_tube"]))
             result.update(extra)
             result["log"] = summary["log"]
     except Exception as e:                        # a crash is a result too: record it and move on

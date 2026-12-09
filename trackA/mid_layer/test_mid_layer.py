@@ -165,6 +165,10 @@ class TestFeedback(unittest.TestCase):
 
 
 class TestAdapter(unittest.TestCase):
+    def test_no_tube_plans_with_no_tube_margin(self):
+        self.assertGreater(constant_tube_radius(30.0, CFG), 0.0)
+        self.assertEqual(constant_tube_radius(30.0, replace(CFG, use_tube=False)), 0.0)
+
     def test_planner_friction_uses_nominal_coefficient_with_reserve(self):
         for cfg in (CFG, replace(CFG, mu_lo=0.2), replace(CFG, mu_plan=0.6)):
             expected = cfg.mu_plan - cfg.delta
@@ -544,6 +548,33 @@ class TestClosedLoop(unittest.TestCase):
         reached, worst, _, mid = self.simulate(THREE)
         self.assertTrue(reached)
         self.assertAlmostEqual(worst, worst_lqr, delta=0.01)
+        self.assertEqual(mid.counters["qp_fallbacks"], 0)
+
+    def test_without_the_tube_the_qp_gets_no_margin(self):
+        cfg = replace(THREE, use_tube=False)
+        reference = straight_reference()
+        plan = make_plan(reference, cfg=cfg)
+        self.assertEqual(plan.tube_radius, 0.0)
+        with self.assertRaises(ValueError):                 # the tube controller refuses a plan with no tube
+            TubeMidLayer(plan, THREE)._update_nominal_plan(reference.state(0.0))
+        mid = TubeMidLayer(plan, cfg)
+        seen, solve = [], mid.qp.solve
+
+        def spy(*args, **kwargs):
+            seen.append(np.array(args[5]))                  # tube_radii
+            return solve(*args, **kwargs)
+
+        mid.qp.solve = spy
+        mid.tube.alpha = mid.tube.steady_alpha
+        mid._update_nominal_plan(reference.state(0.0))
+        np.testing.assert_array_equal(seen[0], np.zeros(cfg.horizon + 1))
+        self.assertGreater(mid.tube.alpha, 0.0)             # the tracker still keeps the robust tube for the logs
+
+    def test_without_the_tube_it_tracks_like_the_tube_mpc_on_an_open_course(self):
+        _, worst_tube, _, _ = self.simulate(THREE)
+        reached, worst, _, mid = self.simulate(replace(THREE, use_tube=False))
+        self.assertTrue(reached)
+        self.assertAlmostEqual(worst, worst_tube, delta=0.01)
         self.assertEqual(mid.counters["qp_fallbacks"], 0)
 
     def test_b3_is_worse_on_a_lagging_plant(self):

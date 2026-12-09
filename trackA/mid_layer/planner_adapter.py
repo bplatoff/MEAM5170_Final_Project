@@ -88,7 +88,10 @@ def planner_friction(theta: float, cfg) -> float:
 
 
 def constant_tube_radius(T: float, cfg, model=None) -> float:
-    """Largest tube radius [m] over T for the constant friction gap. Total normal force is m g, so the mass cancels."""
+    """Largest tube radius [m] over T for the constant friction gap. Total normal force is m g, so the mass cancels.
+    0 when cfg.use_tube is False, so the plan is inflated by the footprint, margin and heading allowance only."""
+    if not cfg.use_tube:
+        return 0.0
     model = model if model is not None else design_tube_error_model(cfg.dt_fb)
     steps = max(1, int(round(T / cfg.dt_fb)))
     mass = 1.0
