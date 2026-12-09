@@ -40,9 +40,26 @@ def add_obstacle_constraints(state, obstacles, r_robot, beta, g, lbg, ubg):
                 ubg.append([np.inf])
 
 
+def objective_breakdown(t, u, smoothness_weight, time_weight=0.0):
+    """Evaluate the planner objective on its piecewise-constant input grid."""
+    t, u = np.asarray(t), np.asarray(u)
+    effort = float(np.sum(np.diff(t) * np.sum(u**2, axis=1)))
+    smoothness_raw = float(np.sum(np.diff(u, axis=0)**2))
+    smoothness = float(smoothness_weight * smoothness_raw)
+    time = float(time_weight * (t[-1] - t[0]))
+    total = time + effort + smoothness
+    return dict(time=time, effort=effort, smoothness=smoothness,
+                smoothness_raw=smoothness_raw, total=total,
+                time_pct=100*time/total if total else None,
+                effort_pct=100*effort/total if total else None,
+                smoothness_pct=100*smoothness/total if total else None,
+                input_pct=100*(effort+smoothness)/total if total else None)
+
+
 def _solve_collocation_once(
     start_state, goal_state, environment, config, *,
     repair_times=(), repair_clearance_m=0.0, warm_start=None,
+    duration_bounds=None, time_weight=0.0,
 ):
     # degree of interpolating polynomial
     d = 3  
@@ -120,12 +137,26 @@ def _solve_collocation_once(
             extra_clearance=clearance,
         )
 
-    # Select a fixed T from the actual obstacle-aware A* path, before IPOPT.
-    # Legacy callers keep an explicit fixed T by default.
+    # A* supplies the duration guess; only the provisional time-selection solve
+    # makes T symbolic. The execution solve retains the original fixed grid.
     if len(astar_path) == 1:
         # Single-circle A* returns one point when both endpoints share a cell.
         astar_path = np.array([start_state[:2], goal_state[:2]], dtype=float)
-    T, astar_length_m = choose_planning_horizon(config, astar_path)
+    T_guess, astar_length_m = choose_planning_horizon(config, astar_path)
+    T = T_guess
+    yaw_horizon = T_guess
+    if duration_bounds is not None:
+        if len(repair_times):
+            raise ValueError("Variable-time solve cannot use absolute-time repair constraints")
+        t_min, t_max = map(float, duration_bounds)
+        if not (np.isfinite(t_min) and np.isfinite(t_max) and 0 < t_min < t_max):
+            raise ValueError("Require finite 0 < T_min < T_max")
+        if not np.isfinite(time_weight) or time_weight <= 0:
+            raise ValueError("Variable-time solve requires a positive finite time weight")
+        T = ca.MX.sym("T")
+        # This numeric yaw schedule is rate-valid at every allowed duration.
+        # The subsequent fixed-duration solve regenerates yaw at its actual T.
+        yaw_horizon = t_min
     h = T / N
 
     # Optional bounded-rate yaw reference: same orientation is used both
@@ -139,7 +170,7 @@ def _solve_collocation_once(
             sample_fractions.extend((k + float(tau))/N for tau in tau_root[1:])
             sample_fractions.append((k+1)/N)
         yaw_at, _ = make_rate_limited_yaw_reference(
-            astar_path, sample_fractions, T, float(max_yaw_rate), initial_yaw=fixed_yaw
+            astar_path, sample_fractions, yaw_horizon, float(max_yaw_rate), initial_yaw=fixed_yaw
         )
 
     def nominal_yaw(fraction):
@@ -220,6 +251,12 @@ def _solve_collocation_once(
     lbz = []
     ubz = [] # lower and upper bound on each optimization variable
     J = 0
+    if duration_bounds is not None:
+        z.append(T)
+        lbz.append([t_min])
+        ubz.append([t_max])
+        z0.append([float(np.clip(T_guess, t_min, t_max))])
+        J = time_weight * T
     g = [] # constraint expressions
     lbg = [] 
     ubg = [] # lower and upper bounds on constraint expressions
@@ -405,7 +442,8 @@ def _solve_collocation_once(
     except RuntimeError as exc:
         raise _CollocationSolverError(str(exc)) from exc
 
-    t = np.linspace(0, T, N+1)
+    solved_T = float(sol["x"][0]) if duration_bounds is not None else T
+    t = np.linspace(0, solved_T, N+1)
 
     result = {
         "t": t,
@@ -416,6 +454,10 @@ def _solve_collocation_once(
         "return_status": stats["return_status"],
         "_decision_variables": np.asarray(sol['x'].full()).reshape(-1),
     }
+    result["objective_breakdown"] = objective_breakdown(t, result["u"], lambda_s, time_weight)
+    if duration_bounds is not None:
+        result.update(optimized_T=solved_T, objective=float(sol["f"]),
+                      initial_T=T_guess, provisional=True)
     if footprint_model == "three_circle":
         result["astar_path"] = astar_path.copy()  # geometric warm start, useful for debugging
         # Downstream controllers must track, or conservatively bound error
@@ -424,6 +466,22 @@ def _solve_collocation_once(
     return result
 
 
+
+
+def optimize_duration(start_state, goal_state, environment, config, *, time_weight, T_min, T_max):
+    """Provisional joint state/control/duration NLP; not an executable plan.
+
+    Select T using the existing effort and smoothness penalties plus time_weight*T.
+    Yaw is prescribed at the smallest allowed T to retain rate feasibility.
+    Continuous-clearance repairs are deliberately reserved for the subsequent
+    fixed-duration, grid-aligned plan_trajectory solve with regenerated yaw.
+    """
+    result = _solve_collocation_once(
+        start_state, goal_state, environment, config,
+        duration_bounds=(T_min, T_max), time_weight=time_weight,
+    )
+    result.pop("_decision_variables", None)
+    return result
 
 
 def plan_trajectory(start_state, goal_state, environment, config):

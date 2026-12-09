@@ -67,7 +67,12 @@ class MidLayerConfig:
 
     goal_tol: float = 0.10          # [m]
 
+    # Optional global time optimization (zero preserves the calibrated planner).
+    time_weight: float = 0.0       # weight on final time in the provisional NLP
+
     def __post_init__(self):
+        if not np.isfinite(self.time_weight) or self.time_weight < 0.0:
+            raise ValueError("time_weight must be finite and nonnegative")
         if self.conversion not in ("lag_inverse", "b3"):
             raise ValueError("conversion must be 'lag_inverse' or 'b3'")
         if self.footprint not in ("three_circle", "single_circle"):

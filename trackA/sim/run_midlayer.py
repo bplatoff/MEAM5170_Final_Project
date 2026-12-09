@@ -228,7 +228,8 @@ def run_once(course=DEFAULT_COURSE, controller="tube", seed=None, push="none", c
 
     tag = tag or f"{Path(course).stem}_{controller}_s{'x' if seed is None else seed}_{push}"
     base = dict(course=str(course), controller=controller, seed=seed, push=push, push_accel=push_accel if push != "none" else 0.0,
-                conversion=conversion, footprint=cfg.footprint, qp_start=cfg.qp_start if controller == "tube" else None)
+                conversion=conversion, footprint=cfg.footprint, qp_start=cfg.qp_start if controller == "tube" else None,
+                time_weight=cfg.time_weight)
     if course != str(source):
         base.update(course_source=str(source), gap=gap, variant=variant)
     if start_pose is not None:
@@ -251,6 +252,14 @@ def run_once(course=DEFAULT_COURSE, controller="tube", seed=None, push="none", c
                min_bare_clearance=bare_clearance(log, plan.geometry, cfg), plan_T=plan.T,
                pushes=store.get("pushes", []), plan_attempts=plan.attempts, plan_clearance=plan.min_clearance, tube_radius=plan.tube_radius,
                log=summary["log"])
+    for key in ("final_objective", "peak_reference_speed_mps", "peak_reference_accel_mps2"):
+        if key in plan.info:
+            out[key] = plan.info[key]
+    if cfg.time_weight > 0.0:
+        out["time_optimization"] = {k: plan.info[k] for k in ("initial_T", "optimized_T", "time_min", "time_max",
+                                                               "duration_objective")}
+        if "provisional_objective" in plan.info:
+            out["time_optimization"]["provisional_objective"] = plan.info["provisional_objective"]
     if isinstance(ctrl, TubeMidLayer):
         err, alpha, pnorm = log["mid_pos_error"], log["mid_tube_alpha"], log["mid_e_pnorm"]
         radius = log["mid_tube_radius"]
@@ -276,6 +285,8 @@ if __name__ == "__main__":
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--push", default="none", choices=PUSH_CHOICES)
     ap.add_argument("--push-accel", type=float, default=WORST_ACCEL, help="push size [m/s^2]")
+    ap.add_argument("--time-weight", type=float, default=0.0,
+                    help="positive weight enables variable-time planning then a fixed-grid solve (default: off)")
     ap.add_argument("--v-lat-max", type=float, default=None, help="override the sideways command limit [m/s]")
     ap.add_argument("--conversion", default="lag_inverse", choices=("lag_inverse", "b3"))
     ap.add_argument("--footprint", default=None, choices=("three_circle", "single_circle"))
@@ -295,12 +306,15 @@ if __name__ == "__main__":
     ap.add_argument("--sampled-start", action="store_true",
                     help="spawn at trackC.start_pose.sample_start(course, seed) instead of the course start plus jitter")
     a = ap.parse_args()
+    cfg = MidLayerConfig(time_weight=a.time_weight)
+    if a.v_lat_max:
+        cfg = replace(cfg, v_cmd_max_lateral=a.v_lat_max)
     result = run_once(a.course, a.controller, a.seed, a.push, a.conversion, a.timeout, render=not a.no_render,
                       log_dir=a.log_dir, tag=a.tag, plot=a.plot, solver_dir=a.solver_dir,
                       push_accel=a.push_accel, footprint=a.footprint, qp_start=a.qp_start, plan_cache=a.plan_cache,
                       gap=a.gap, variant=a.variant, sampled_start=a.sampled_start,
                       friction_map=_friction_map(a.friction_map),
-                      cfg=replace(MidLayerConfig(), v_cmd_max_lateral=a.v_lat_max) if a.v_lat_max else None)
+                      cfg=cfg)
     text = json.dumps(result, indent=1, default=float)
     print(text)
     if a.json:
