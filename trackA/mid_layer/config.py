@@ -55,6 +55,8 @@ class MidLayerConfig:
     conversion: str = "lag_inverse" # "lag_inverse" or "b3" (v_cmd = v_meas + dt * a_cmd)
 
     use_qp: bool = True             # False: the nominal is the planner reference and only LQR acts
+    use_tube: bool = True           # False: no tube anywhere (plan inflation and QP tightening are zero); everything
+                                    # else unchanged. The comparison controller for the tube (batch slot nominal_mpc)
     qp_start: str = "carried"       # Default for no-push tube MPC; "measured" restarts each solve at x_meas.
 
     # Measured-start QP penalties, l s + q s^2. l_body > l_tube + 2 q_tube r_tube makes it use the tube margin first.

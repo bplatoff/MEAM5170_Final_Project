@@ -148,6 +148,7 @@ Controllers available now:
 | `nominal` | No tube | Per-foot MPC, cones 0.5, path follower at 0.4 m/s | Stage 1 baseline |
 | `robust_follower` | Full tube (0.373 + 0.023 m) | Per-foot MPC, cones at mu_lo = 0.3, path follower at 0.2 m/s | Interim robust: no tube feedback |
 | `robust` | Jacob's `planner_adapter`, inflated by its own tube | Mid-layer tube MPC (QP + LQR) on per-foot MPC, cones at mu_lo = 0.3 | Planned inside the job from the spawn pose; settings as `run_midlayer --controller tube` |
+| `nominal_mpc` | `planner_adapter` with no tube (footprint + 0.05 m + heading allowance) | Same mid layer and cones as `robust`, no tube tightening in the QP | `robust` with only the tube removed (`MidLayerConfig.use_tube = False`); tube metrics are against the tube `robust` would use |
 
 `learned` (3.3) and `oracle` are listed but refused until their pieces land. `batch_sim.py` runs one job: it calls
 `run_waypoints.run()` with the job's start pose and either the planned path (path controllers) or the mid layer

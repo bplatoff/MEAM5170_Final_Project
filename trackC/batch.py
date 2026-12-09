@@ -12,8 +12,9 @@ identical terrain and starts. Steps:
   1. scenes   build each (gap, variant, seed) scene once, in this process, and install it only if it changed
   2. plans    path controllers (nominal, robust_follower): plan each (planning profile, gap, seed) once, in
               parallel: footprint and start yaw per A2.3 and Austin's config_for_initial_yaw, inflated by the
-              controller's tube. No route -> "no feasible plan". The mid-layer controller (robust) plans inside its
-              own job with Jacob's planner_adapter, as his stage 2 runs do.
+              controller's tube. No route -> "no feasible plan". The mid-layer controllers (robust, and
+              nominal_mpc, the same with no tube) plan inside their own job with Jacob's planner_adapter, as his
+              stage 2 runs do.
   3. runs     one process per job (trackC.batch_sim), a few at a time; each writes results/<job>.json. A progress
               bar at the bottom of the terminal shows jobs done, outcome counts and time left.
   4. summary  runs.csv, summary.csv / summary.md by controller x variant x gap, two plots (A3.5) and the poster
@@ -58,8 +59,14 @@ CONTROLLERS = {
              "'robust' until the mid layer is merged; it has no tube feedback"),
     "robust": dict(
         available=True, follower="midlayer", cone_mu=PriorFrictionMap().mu_lo, tube_margin=None, v_ref=None,
+        use_tube=True,
         note="mid-layer tube MPC (QP + LQR) with cones at mu_lo = 0.3, on a plan from Jacob's planner_adapter "
              "inflated by its own tube; settings as trackA.sim.run_midlayer --controller tube"),
+    "nominal_mpc": dict(
+        available=True, follower="midlayer", cone_mu=PriorFrictionMap().mu_lo, tube_margin=None, v_ref=None,
+        use_tube=False,
+        note="'robust' with the tube removed: same QP, LQR, cones at mu_lo = 0.3 and margins, but no QP tightening "
+             "and a plan inflated by footprint + 0.05 m + heading allowance only. Isolates what the tube buys"),
     "learned": dict(available=False, needs="the certificate layer's friction map (task 3.3)"),
     "oracle": dict(available=False, needs="per-foot true friction in run() (Jacob's run() interface)"),
 }
@@ -96,7 +103,8 @@ def build_jobs(controllers, variants, gaps, seeds) -> list:
                     vid = variant or "file"
                     jobs.append(dict(id=f"{ctrl}_{vid}_{gid}_s{seed:03d}", controller=ctrl, variant=variant, gap=gap,
                                      seed=seed, follower=spec["follower"], cone_mu=spec["cone_mu"],
-                                     tube_margin=spec["tube_margin"], v_ref=spec["v_ref"]))
+                                     tube_margin=spec["tube_margin"], v_ref=spec["v_ref"],
+                                     use_tube=spec.get("use_tube", True)))
     return jobs
 
 
@@ -427,7 +435,7 @@ def plot_summary(summary, run_dir: Path):
 # Poster figure P3: sized to its box on the 40 x 30 in poster, so font sizes are printed sizes (24 pt and up).
 POSTER_SIZE_IN = (11.4, 5.45)
 POSTER_FONT_PT = 24
-CONTROLLER_COLORS = {"nominal": "#95001A", "robust": "#0B1F5C", "robust_follower": "#4A6FA5"}
+CONTROLLER_COLORS = {"nominal": "#95001A", "nominal_mpc": "#D1495B", "robust": "#0B1F5C", "robust_follower": "#4A6FA5"}
 FAILURES = (("collision", "collided", "#4B5563", None), ("fall", "fell", "#9CA3AF", "//"),
             ("no_feasible_plan", "no plan", "#D1D5DB", None), ("other", "timeout / crash", "#FFFFFF", ".."))
 VARIANT_TITLES = {"low": "low-friction patch (\u03bc 0.3)", "high": "high-friction patch (\u03bc 0.7\u20130.8)",
@@ -446,7 +454,8 @@ def plot_poster(summary, run_dir: Path, out_name: str = "poster_outcomes.png"):
     if not rows:
         return None
     variants = [v for v in ("low", "high", "-") if any(s["variant"] == v for s in rows)]
-    ctrls = [c for c in ("nominal", "robust_follower", "robust") if any(s["controller"] == c for s in rows)]
+    ctrls = [c for c in ("nominal", "nominal_mpc", "robust_follower", "robust")
+             if any(s["controller"] == c for s in rows)]
     gaps = sorted({s["gap"] for s in rows}, reverse=True)                 # widest gap first: harder to the right
     plt.rcParams.update({"font.size": POSTER_FONT_PT, "hatch.linewidth": 1.5})
     fig, axes = plt.subplots(1, len(variants), figsize=POSTER_SIZE_IN, sharey=True, squeeze=False)

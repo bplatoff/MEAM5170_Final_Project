@@ -64,6 +64,13 @@ class Matrix(unittest.TestCase):
         self.assertEqual({j["follower"] for j in build_jobs(["nominal", "robust_follower"], [None], [None], [0])},
                          {"path"})
 
+    def test_nominal_mpc_is_robust_without_the_tube(self):
+        robust, nominal_mpc = build_jobs(["robust", "nominal_mpc"], ["low"], [1.35], [0])
+        same = ("follower", "cone_mu", "tube_margin", "v_ref", "variant", "gap", "seed")
+        self.assertEqual({k: robust[k] for k in same}, {k: nominal_mpc[k] for k in same})
+        self.assertTrue(robust["use_tube"])
+        self.assertFalse(nominal_mpc["use_tube"])
+
 
 class Outcome(unittest.TestCase):
     def test_outcome_order(self):
