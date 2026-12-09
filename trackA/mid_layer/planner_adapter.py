@@ -260,22 +260,40 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
         upper_T = math.ceil(max(1.25 * T, lower_T + KNOT_DT) / KNOT_DT) * KNOT_DT
         initial_T = T
         cfg_time, _ = make_config(T)
-        try:
-            with _quiet(), (_planner_seed(seed) if seed is not None else nullcontext()):
-                timing = optimize_duration(np.r_[start, 0.0, 0.0], np.r_[goal, 0.0, 0.0],
-                                           geometry, cfg_time, time_weight=cfg.time_weight,
-                                           T_min=lower_T, T_max=upper_T)
-        except (ValueError, RuntimeError) as err:
-            raise NoFeasiblePlan(f"duration optimization rejected {geometry.name}: {err}") from err
-        if not timing["success"]:
-            raise NoFeasiblePlan(f"duration optimization failed: {timing['return_status']}")
-        optimal_T = timing["optimized_T"]
-        if not np.isfinite(optimal_T) or not lower_T - 1e-6 <= optimal_T <= upper_T + 1e-6:
-            raise NoFeasiblePlan("optimized duration outside allowed bounds")
-        T = min(upper_T, math.ceil(optimal_T / KNOT_DT - 1e-9) * KNOT_DT)
-        time_info = dict(time_weight=cfg.time_weight, initial_T=initial_T, optimized_T=optimal_T,
-                         time_min=lower_T, time_max=upper_T, duration_objective=timing["objective"],
-                         provisional_objective=timing["objective_breakdown"])
+        # Keep the same bounds, yaw schedule and number of intervals on every
+        # attempt. Vary only the initial duration guess to escape local failures.
+        guess = float(np.clip(initial_T, lower_T, upper_T))
+        guesses = (guess, (guess + upper_T) / 2, (lower_T + upper_T) / 2)
+        failures = []
+        time_info = dict(time_weight=cfg.time_weight, initial_T=initial_T,
+                         optimized_T=None, time_min=lower_T, time_max=upper_T,
+                         duration_objective=None, provisional_objective=None)
+        for attempt, guess in enumerate(guesses, 1):
+            try:
+                with _quiet(), (_planner_seed(seed) if seed is not None else nullcontext()):
+                    timing = optimize_duration(
+                        np.r_[start, 0.0, 0.0], np.r_[goal, 0.0, 0.0],
+                        geometry, dict(cfg_time, T=guess), time_weight=cfg.time_weight,
+                        T_min=lower_T, T_max=upper_T)
+                if not timing["success"]:
+                    raise RuntimeError(timing["return_status"])
+                optimal_T = timing["optimized_T"]
+                if not np.isfinite(optimal_T) or not lower_T - 1e-6 <= optimal_T <= upper_T + 1e-6:
+                    raise RuntimeError("optimized duration outside allowed bounds")
+            except (ValueError, RuntimeError) as err:
+                failures.append(dict(attempt=attempt, initial_guess=guess, status=str(err)))
+                print(f"Duration optimization attempt {attempt}/3 failed: {err}", flush=True)
+                continue
+            T = min(upper_T, math.ceil(optimal_T / KNOT_DT - 1e-9) * KNOT_DT)
+            time_info.update(optimized_T=optimal_T, duration_objective=timing["objective"],
+                             provisional_objective=timing["objective_breakdown"])
+            break
+        else:
+            T = initial_T
+            print(f"Duration optimization failed after 3 attempts; falling back to A*-derived T={T:.1f} s",
+                  flush=True)
+        time_info.update(duration_attempts=attempt, duration_failures=failures,
+                         duration_fallback=time_info["optimized_T"] is None)
 
     last = "not attempted"
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -318,7 +336,8 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
                      "peak_reference_speed_mps": float(np.linalg.norm(result["x"][:, 2:], axis=1).max()),
                      "peak_reference_accel_mps2": float(np.linalg.norm(result["u"], axis=1).max()),
                      **time_info})
-    raise NoFeasiblePlan(f"no valid plan on {geometry.name} after {MAX_ATTEMPTS} attempts: {last}")
+    fallback = "; duration optimization failed after 3 attempts (A* fallback)" if time_info.get("duration_fallback") else ""
+    raise NoFeasiblePlan(f"no valid plan on {geometry.name} after {MAX_ATTEMPTS} attempts: {last}{fallback}")
 
 
 def plan_from_trajectory(course, t, x, u, yaw_ref, cfg, tube_radius=None, gap=None, variant=None) -> Plan:

@@ -257,7 +257,8 @@ def run_once(course=DEFAULT_COURSE, controller="tube", seed=None, push="none", c
             out[key] = plan.info[key]
     if cfg.time_weight > 0.0:
         out["time_optimization"] = {k: plan.info[k] for k in ("initial_T", "optimized_T", "time_min", "time_max",
-                                                               "duration_objective")}
+                                                               "duration_objective", "duration_attempts", "duration_failures",
+                                                               "duration_fallback") if k in plan.info}
         if "provisional_objective" in plan.info:
             out["time_optimization"]["provisional_objective"] = plan.info["provisional_objective"]
     if isinstance(ctrl, TubeMidLayer):

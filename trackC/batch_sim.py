@@ -124,6 +124,7 @@ def simulate_midlayer(job: dict):
                  plan_attempts=plan.attempts, plan_clearance=plan.min_clearance,
                  plan_seed=plan.info.get("seed"), plan_friction_mu=plan.info.get("friction_mu"))
     for key in ("initial_T", "optimized_T", "duration_objective", "provisional_objective",
+                "duration_attempts", "duration_failures", "duration_fallback",
                 "final_objective", "peak_reference_speed_mps", "peak_reference_accel_mps2"):
         if key in plan.info:
             extra[key] = plan.info[key]

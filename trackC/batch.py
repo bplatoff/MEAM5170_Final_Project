@@ -320,7 +320,7 @@ def run_all(jobs, run_dir: Path, workers: int, wall_timeout: float):
 
 
 # ---------------------------------------------------------------- summary
-ROW_KEYS = ("id", "controller", "variant", "gap", "seed", "time_weight", "use_tube", "plan_T", "metrics_tube", "outcome", "reached_goal", "time_to_goal", "ramp_time",
+ROW_KEYS = ("id", "controller", "variant", "gap", "seed", "time_weight", "use_tube", "plan_T", "duration_attempts", "duration_fallback", "metrics_tube", "outcome", "reached_goal", "time_to_goal", "ramp_time",
             "collision_steps", "body_clearance", "circle_slack", "tube_used", "slips", "slip_ratio_median",
             "limit_fraction", "sim_time", "plan_failure", "error", "plan_tube", "ref_tube_used_median",
             "ref_tube_used_max", "time_outside_tube", "pos_over_radius_max", "tube_violations")
