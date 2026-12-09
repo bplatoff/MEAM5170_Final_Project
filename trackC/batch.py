@@ -1,7 +1,7 @@
 """Batch runner (task 2.3g, decision C2): seeded trials over courses, gap widths, variants and controllers.
 
     python -m trackC.batch --course trackC/courses/mixed_v1.yaml --gaps 0.6:1.1:0.1 --variants low high \\
-        --seeds 20 --controllers nominal robust_follower --workers 3
+        --seeds 20 --controllers nominal_mpc robust --workers 3
     python -m trackC.batch --resume data/batch/<timestamp>          # run only the jobs without a result
     python -m trackC.batch --summarize data/batch/<timestamp> --publish results/batch/<name>
 
@@ -10,10 +10,11 @@ values and the start pose, from separate generators (A1.1); every controller get
 identical terrain and starts. Steps:
 
   1. scenes   build each (gap, variant, seed) scene once, in this process, and install it only if it changed
-  2. plans    path controllers (nominal, robust_follower): plan each (planning profile, gap, seed) once, in
+  2. plans    path controllers (robust_follower, and the retired nominal): plan each (planning profile, gap, seed) once, in
               parallel: footprint and start yaw per A2.3 and Austin's config_for_initial_yaw, inflated by the
-              controller's tube. No route -> "no feasible plan". The mid-layer controller (robust) plans inside its
-              own job with Jacob's planner_adapter, as his stage 2 runs do.
+              controller's tube. No route -> "no feasible plan". The mid-layer controllers (robust, and
+              nominal_mpc, the same with no tube) plan inside their own job with Jacob's planner_adapter, as his
+              stage 2 runs do.
   3. runs     one process per job (trackC.batch_sim), a few at a time; each writes results/<job>.json. A progress
               bar at the bottom of the terminal shows jobs done, outcome counts and time left.
   4. summary  runs.csv, summary.csv / summary.md by controller x variant x gap, two plots (A3.5) and the poster
@@ -47,9 +48,12 @@ REPO = Path(__file__).resolve().parents[1]
 # Controllers. `available: False` ones are listed so the matrix and summaries already know them; they raise a clear
 # error until their pieces land. cone_mu is the friction every foot's MPC cone uses; tube_margin inflates the plan.
 # follower "path": PathFollower on a path planned in step 2. "midlayer": the tube mid layer, planned in its job.
+# `retired` ones keep their settings, so old runs still resume and summarize, but new sweeps refuse them; delete the
+# key to run one again.
 CONTROLLERS = {
     "nominal": dict(
         available=True, follower="path", cone_mu=MU_NOMINAL, tube_margin=0.0, v_ref=0.4,
+        retired="replaced by nominal_mpc (Dec 9, 2026), the robust mid layer without the tube",
         note="stage 1: per-foot MPC with cones at 0.5, path follower on a plan with no tube"),
     "robust_follower": dict(
         available=True, follower="path", cone_mu=PriorFrictionMap().mu_lo,
@@ -58,8 +62,14 @@ CONTROLLERS = {
              "'robust' until the mid layer is merged; it has no tube feedback"),
     "robust": dict(
         available=True, follower="midlayer", cone_mu=PriorFrictionMap().mu_lo, tube_margin=None, v_ref=None,
+        use_tube=True,
         note="mid-layer tube MPC (QP + LQR) with cones at mu_lo = 0.3, on a plan from Jacob's planner_adapter "
              "inflated by its own tube; settings as trackA.sim.run_midlayer --controller tube"),
+    "nominal_mpc": dict(
+        available=True, follower="midlayer", cone_mu=PriorFrictionMap().mu_lo, tube_margin=None, v_ref=None,
+        use_tube=False,
+        note="'robust' with the tube removed: same QP, LQR, cones at mu_lo = 0.3 and margins, but no QP tightening "
+             "and a plan inflated by footprint + 0.05 m + heading allowance only. Isolates what the tube buys"),
     "learned": dict(available=False, needs="the certificate layer's friction map (task 3.3)"),
     "oracle": dict(available=False, needs="per-foot true friction in run() (Jacob's run() interface)"),
 }
@@ -82,13 +92,19 @@ def parse_gaps(text):
     return [round(float(g), 3) for g in text.split(",")]
 
 
-def build_jobs(controllers, variants, gaps, seeds) -> list:
+def build_jobs(controllers, variants, gaps, seeds, time_weight=0.0) -> list:
     """Every combination, in a stable order. Job ids are readable and unique."""
+    if not np.isfinite(time_weight) or time_weight < 0.0:
+        raise ValueError("time_weight must be finite and nonnegative")
     jobs = []
     for ctrl in controllers:
         spec = CONTROLLERS[ctrl]
+        if spec.get("retired"):
+            raise SystemExit(f"controller '{ctrl}' is retired: {spec['retired']}")
         if not spec["available"]:
             raise SystemExit(f"controller '{ctrl}' is not available yet: needs {spec['needs']}")
+        if time_weight > 0.0 and spec["follower"] != "midlayer":
+            raise ValueError("positive time_weight requires a midlayer controller")
         for variant in variants:
             for gap in gaps:
                 for seed in seeds:
@@ -96,7 +112,8 @@ def build_jobs(controllers, variants, gaps, seeds) -> list:
                     vid = variant or "file"
                     jobs.append(dict(id=f"{ctrl}_{vid}_{gid}_s{seed:03d}", controller=ctrl, variant=variant, gap=gap,
                                      seed=seed, follower=spec["follower"], cone_mu=spec["cone_mu"],
-                                     tube_margin=spec["tube_margin"], v_ref=spec["v_ref"]))
+                                     tube_margin=spec["tube_margin"], v_ref=spec["v_ref"],
+                                     use_tube=spec.get("use_tube", True), time_weight=float(time_weight)))
     return jobs
 
 
@@ -181,11 +198,11 @@ def prepare(run_dir: Path, a) -> list:
     seeds = list(range(a.seeds)) if a.seed_list is None else a.seed_list
     gaps = parse_gaps(a.gaps)
     variants = a.variants or [None]
-    jobs = build_jobs(a.controllers, variants, gaps, seeds)
+    jobs = build_jobs(a.controllers, variants, gaps, seeds, time_weight=a.time_weight)
     manifest = dict(created=datetime.now().isoformat(timespec="seconds"), course=course_path,
                     course_sha256=hashlib.sha256(Path(course_path).read_bytes()).hexdigest(), gaps=gaps,
                     variants=variants, seeds=seeds, controllers={c: CONTROLLERS[c] for c in a.controllers},
-                    timeout=a.timeout, planner=PLANNER_BASE, git=git_state(), jobs=len(jobs))
+                    timeout=a.timeout, time_weight=a.time_weight, planner=PLANNER_BASE, git=git_state(), jobs=len(jobs))
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
 
     print(f"{len(jobs)} jobs; building scenes")
@@ -303,7 +320,7 @@ def run_all(jobs, run_dir: Path, workers: int, wall_timeout: float):
 
 
 # ---------------------------------------------------------------- summary
-ROW_KEYS = ("id", "controller", "variant", "gap", "seed", "outcome", "reached_goal", "time_to_goal", "ramp_time",
+ROW_KEYS = ("id", "controller", "variant", "gap", "seed", "time_weight", "use_tube", "plan_T", "metrics_tube", "outcome", "reached_goal", "time_to_goal", "ramp_time",
             "collision_steps", "body_clearance", "circle_slack", "tube_used", "slips", "slip_ratio_median",
             "limit_fraction", "sim_time", "plan_failure", "error", "plan_tube", "ref_tube_used_median",
             "ref_tube_used_max", "time_outside_tube", "pos_over_radius_max", "tube_violations")
@@ -427,7 +444,7 @@ def plot_summary(summary, run_dir: Path):
 # Poster figure P3: sized to its box on the 40 x 30 in poster, so font sizes are printed sizes (24 pt and up).
 POSTER_SIZE_IN = (11.4, 5.45)
 POSTER_FONT_PT = 24
-CONTROLLER_COLORS = {"nominal": "#95001A", "robust": "#0B1F5C", "robust_follower": "#4A6FA5"}
+CONTROLLER_COLORS = {"nominal": "#95001A", "nominal_mpc": "#D1495B", "robust": "#0B1F5C", "robust_follower": "#4A6FA5"}
 FAILURES = (("collision", "collided", "#4B5563", None), ("fall", "fell", "#9CA3AF", "//"),
             ("no_feasible_plan", "no plan", "#D1D5DB", None), ("other", "timeout / crash", "#FFFFFF", ".."))
 VARIANT_TITLES = {"low": "low-friction patch (\u03bc 0.3)", "high": "high-friction patch (\u03bc 0.7\u20130.8)",
@@ -446,7 +463,8 @@ def plot_poster(summary, run_dir: Path, out_name: str = "poster_outcomes.png"):
     if not rows:
         return None
     variants = [v for v in ("low", "high", "-") if any(s["variant"] == v for s in rows)]
-    ctrls = [c for c in ("nominal", "robust_follower", "robust") if any(s["controller"] == c for s in rows)]
+    ctrls = [c for c in ("nominal", "nominal_mpc", "robust_follower", "robust")
+             if any(s["controller"] == c for s in rows)]
     gaps = sorted({s["gap"] for s in rows}, reverse=True)                 # widest gap first: harder to the right
     plt.rcParams.update({"font.size": POSTER_FONT_PT, "hatch.linewidth": 1.5})
     fig, axes = plt.subplots(1, len(variants), figsize=POSTER_SIZE_IN, sharey=True, squeeze=False)
@@ -497,7 +515,8 @@ def main():
     ap.add_argument("--variants", nargs="*", choices=["low", "high"], default=None)
     ap.add_argument("--seeds", type=int, default=20, help="seeds 0..N-1 (20 per gap width, as decided)")
     ap.add_argument("--seed-list", type=int, nargs="*", default=None, help="explicit seeds instead of --seeds")
-    ap.add_argument("--controllers", nargs="+", default=["nominal", "robust_follower"], choices=list(CONTROLLERS))
+    ap.add_argument("--controllers", nargs="+", default=["nominal_mpc", "robust"], choices=list(CONTROLLERS))
+    ap.add_argument("--time-weight", type=float, default=0.0, help="time penalty for both midlayer controllers; 0 retains fixed-duration planning")
     ap.add_argument("--timeout", type=float, default=150.0, help="simulated seconds per run")
     ap.add_argument("--wall-timeout", type=float, default=3600.0, help="wall-clock seconds before a job is killed")
     ap.add_argument("--workers", type=int, default=2)

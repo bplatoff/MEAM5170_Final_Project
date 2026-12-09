@@ -5,6 +5,8 @@ update() has the same outputs as PathFollower.update(), plus it takes the measur
 
 With cfg.use_qp = False the nominal is the planner's reference and only LQR acts. With cfg.qp_start = "measured" each
 successful solve restarts the nominal at the measured state and the tube at zero. With "carried" the nominal is never reset.
+With cfg.use_tube = False the QP's obstacles and walls get no tube margin (the plan has none either); the tube tracker
+still runs, so mid_tube_* in the log show the tube the robust controller would have kept.
 """
 import numpy as np
 
@@ -109,6 +111,8 @@ class TubeMidLayer:
             return
         x_ref, a_ref, yaw_ref = self._reference_horizon()
         radii = self.tube.stage_radii(self.cfg.horizon, self.cfg.qp_substeps, alpha0=0.0 if self.measured else None)
+        if not self.cfg.use_tube:                               # no tightening; the tracker still runs for the logs
+            radii = np.zeros_like(radii)
         allowed = self.plan.tube_radius + self.plan.info.get("r_extra", 0.0) + RADIUS_TOL
         if radii.max() > allowed:
             raise ValueError(f"tube radius {radii.max():.4f} m exceeds the planner's inflation {allowed:.4f} m")

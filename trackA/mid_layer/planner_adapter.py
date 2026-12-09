@@ -89,7 +89,10 @@ def planner_friction(theta: float, cfg) -> float:
 
 
 def constant_tube_radius(T: float, cfg, model=None) -> float:
-    """Largest tube radius [m] over T for the constant friction gap. Total normal force is m g, so the mass cancels."""
+    """Largest tube radius [m] over T for the constant friction gap. Total normal force is m g, so the mass cancels.
+    0 when cfg.use_tube is False, so the plan is inflated by the footprint, margin and heading allowance only."""
+    if not cfg.use_tube:
+        return 0.0
     model = model if model is not None else design_tube_error_model(cfg.dt_fb)
     steps = max(1, int(round(T / cfg.dt_fb)))
     mass = 1.0
@@ -100,6 +103,15 @@ def constant_tube_radius(T: float, cfg, model=None) -> float:
         B=model["B"], P=model["P"], rho=model["rho"], r0=cfg.r0,
     )
     return float(radii.max())
+
+
+def planning_tube_radius(T: float, cfg, model=None) -> float:
+    """Tube margin used by the planner, including the opt-in steady-state bound."""
+    if not cfg.use_tube:
+        return 0.0
+    if cfg.time_weight > 0.0:
+        return TubeTracker(cfg, model).steady_radius
+    return constant_tube_radius(T, cfg, model)
 
 
 def clearance(reference: PlannerReference, geometry: CourseGeometry, radius: float, dt: float = CHECK_DT,
@@ -206,7 +218,7 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
 
     # Opt-in only: protect the online tube even after the reference ends.
     variable_time = cfg.time_weight > 0.0
-    steady_tube = TubeTracker(cfg, model).steady_radius if variable_time else None
+    steady_tube = planning_tube_radius(60.0, cfg, model) if variable_time else None
     route_tube = steady_tube if variable_time else constant_tube_radius(60.0, cfg, model)
     seed = None
     try:

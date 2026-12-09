@@ -53,6 +53,18 @@ class TestVariableTimeAdapter(unittest.TestCase):
             np.testing.assert_allclose(sol.x[-1], states[-1], atol=1e-5)
             self.assertLess(sol.slack.max(), 1e-3)
 
+    def test_nominal_variable_time_has_no_tube(self):
+        course = dict(name="tiny_ramp", friction=dict(base=0.5), course=dict(
+            width=3.0, lower_flat=dict(length=1.5), ramp=dict(length_along_slope=1.5, angle_deg=10),
+            upper_flat=dict(length=1.5), goal=[3.4, 1.5]), obstacles=[], regions=[])
+        cfg = replace(MidLayerConfig(), time_weight=1.0, use_tube=False)
+        plan = plan_for_course(course, [1.0, 1.5], 0.1, cfg)
+        self.assertEqual(plan.tube_radius, 0.0)
+        self.assertGreater(TubeTracker(cfg).steady_radius, 0.0)
+        self.assertAlmostEqual(plan.info["final_objective"]["time"], plan.T)
+        np.testing.assert_allclose(np.diff(plan.reference.t), KNOT_DT, atol=1e-10)
+        self.assertGreaterEqual(plan.min_clearance, 0.0)
+
     def test_bad_weight(self):
         for value in (-1.0, float("nan"), float("inf")):
             with self.assertRaises(ValueError):
