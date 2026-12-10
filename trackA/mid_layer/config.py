@@ -69,7 +69,17 @@ class MidLayerConfig:
 
     goal_tol: float = 0.10          # [m]
 
+    # Optional global time optimization (zero preserves the calibrated planner).
+    time_weight: float = 0.0       # weight on final time in the provisional NLP
+    plan_nominal_speed: float = 0.0  # [m/s] average speed that sets the planner's initial duration guess (and so the
+                                     # time-optimization bounds, 0.65x to 1.25x of it); 0 keeps planner_adapter's
+                                     # NOMINAL_SPEED / NOMINAL_SPEED_RAMP. Speed sweeps set it from the cap.
+
     def __post_init__(self):
+        if not np.isfinite(self.time_weight) or self.time_weight < 0.0:
+            raise ValueError("time_weight must be finite and nonnegative")
+        if not np.isfinite(self.plan_nominal_speed) or self.plan_nominal_speed < 0.0:
+            raise ValueError("plan_nominal_speed must be finite and nonnegative")
         if self.conversion not in ("lag_inverse", "b3"):
             raise ValueError("conversion must be 'lag_inverse' or 'b3'")
         if self.footprint not in ("three_circle", "single_circle"):

@@ -233,7 +233,8 @@ if __name__ == "__main__":
     ap.add_argument("config")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--gap", type=float, default=None, help="mid-ramp gap width [m] (courses with mid_ramp_gap)")
-    ap.add_argument("--variant", choices=["low", "high"], default=None, help="friction class of the gap patch")
+    ap.add_argument("--variant", choices=["low", "high", "matched"], default=None,
+                    help="friction class of the gap patch; matched: the whole course at mu 0.5")
     ap.add_argument("--out", help="write the XML here instead of installing it into gym_quadruped")
     a = ap.parse_args()
     xml, info = build(a.config, a.seed, gap=a.gap, variant=a.variant)

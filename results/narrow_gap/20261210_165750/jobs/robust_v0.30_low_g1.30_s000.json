@@ -1,0 +1,29 @@
+{
+ "id": "robust_v0.30_low_g1.30_s000",
+ "controller": "robust",
+ "variant": "low",
+ "gap": 1.3,
+ "seed": 0,
+ "follower": "midlayer",
+ "cone_mu": 0.3,
+ "tube_margin": null,
+ "v_ref": null,
+ "use_tube": true,
+ "time_weight": 1.0,
+ "v_cap": 0.3,
+ "r_safety_three": null,
+ "plan_out": "data/minimum_robust_gap/stress/20261210_165750/plans/robust_v0.30_low_g1.30_s000.npz",
+ "start_pose": {
+  "x": 1.165596451030633,
+  "y": 0.9760629003260407,
+  "yaw": 0.008461461903258286
+ },
+ "course_file": "data/minimum_robust_gap/stress/20261210_165750/courses/robust_v0.30_low_g1.30_s000.yaml",
+ "plan_file": null,
+ "plan_info": {
+  "planner": "trackA.mid_layer.planner_adapter, in the job"
+ },
+ "timeout": 120.0,
+ "log_dir": "data/minimum_robust_gap/stress/20261210_165750/logs",
+ "result_file": "data/minimum_robust_gap/stress/20261210_165750/results/robust_v0.30_low_g1.30_s000.json"
+}

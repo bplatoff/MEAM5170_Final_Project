@@ -7,7 +7,7 @@ The patches here replace work that Track B and Track C still own, without editin
   * a constant tube computed directly, instead of predict_contacts
   * acceleration limited through environment.friction_mu
   * one speed limit for the whole course, set by the ramp, because the planner has no per-section speed limit
-  * T from the route length, retried if the solve fails
+  * T from the route length, optionally optimized then re-solved on the fixed knot grid
   * every plan checked on a 0.02 s grid, with the margin raised if it cuts a constraint between samples
   * yaw from the heading between knots, only with the one-circle comparison footprint
   * "no feasible plan" returned as a status
@@ -22,12 +22,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from planning.direct_collocation import plan_trajectory
+from planning.direct_collocation import objective_breakdown, optimize_duration, plan_trajectory
 from planning.footprint_astar import astar_three_circle_path
 from planning.planner_helpers import astar_initial_path, polygon_halfspaces
 from planning.robust_control.friction_tube import compute_friction_tube_position_radii
 from planning.robust_control.tube_error_model import design_tube_error_model
 from trackA.mid_layer.reference import PlannerReference, waypoint_yaw_reference
+from trackA.mid_layer.tube import TubeTracker
 from trackC.course import Course
 from trackC.course_spec import load_course_cfg
 from trackC.planner_env import obstacle_polygons
@@ -102,6 +103,15 @@ def constant_tube_radius(T: float, cfg, model=None) -> float:
         B=model["B"], P=model["P"], rho=model["rho"], r0=cfg.r0,
     )
     return float(radii.max())
+
+
+def planning_tube_radius(T: float, cfg, model=None) -> float:
+    """Tube margin used by the planner, including the opt-in steady-state bound."""
+    if not cfg.use_tube:
+        return 0.0
+    if cfg.time_weight > 0.0:
+        return TubeTracker(cfg, model).steady_radius
+    return constant_tube_radius(T, cfg, model)
 
 
 def clearance(reference: PlannerReference, geometry: CourseGeometry, radius: float, dt: float = CHECK_DT,
@@ -206,9 +216,13 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
     model = model if model is not None else design_tube_error_model(cfg.dt_fb)
     r_extra = 0.0
 
+    # Opt-in only: protect the online tube even after the reference ends.
+    variable_time = cfg.time_weight > 0.0
+    steady_tube = planning_tube_radius(60.0, cfg, model) if variable_time else None
+    route_tube = steady_tube if variable_time else constant_tube_radius(60.0, cfg, model)
     seed = None
     try:
-        L = route_length(start, goal, geometry, constant_tube_radius(60.0, cfg, model), cfg)
+        L = route_length(start, goal, geometry, route_tube, cfg)
     except (ValueError, RuntimeError) as err:
         if not (SEED_NARROW_OPENINGS and cfg.footprint == "three_circle"):
             raise NoFeasiblePlan(f"no route on {geometry.name}: {err}") from err
@@ -216,13 +230,13 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
         L = float(np.sum(np.linalg.norm(np.diff(seed, axis=0), axis=1)))
     has_ramp = geometry.course.theta > 0.0
     speed_limit = cfg.v_ramp if has_ramp else cfg.v_max
-    T = math.ceil(L / (NOMINAL_SPEED_RAMP if has_ramp else NOMINAL_SPEED) / KNOT_DT) * KNOT_DT
+    nominal_speed = cfg.plan_nominal_speed or (NOMINAL_SPEED_RAMP if has_ramp else NOMINAL_SPEED)
+    T = math.ceil(L / nominal_speed / KNOT_DT) * KNOT_DT
 
-    last = "not attempted"
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        tube = constant_tube_radius(T, cfg, model)
+    def make_config(duration):
+        tube = steady_tube if variable_time else constant_tube_radius(duration, cfg, model)
         planner_cfg = {
-            "N": int(round(T / KNOT_DT)), "T": T, "max_speed": speed_limit, "smoothness_weight": 1.0,
+            "N": int(round(duration / KNOT_DT)), "T": duration, "max_speed": speed_limit, "smoothness_weight": 1.0,
             "robot_length": cfg.robot_length, "robot_width": cfg.robot_width, "r_safety": cfg.r_safety + r_extra,
             "astar_resolution": ASTAR_RESOLUTION, "astar_clearance": 0.01, "footprint_model": cfg.footprint,
             "tube_position_margin_m": tube + cfg.heading_margin,
@@ -233,6 +247,62 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
             else:
                 planner_cfg.update(footprint_yaw_mode="path_tangent", footprint_yaw=float(start_yaw),
                                    footprint_max_yaw_rate=cfg.yaw_ref_rate)
+        return planner_cfg, tube
+
+    time_info = {}
+    upper_T = math.inf
+    if variable_time:
+        if not math.isclose(KNOT_DT / cfg.dt_qp, round(KNOT_DT / cfg.dt_qp), abs_tol=1e-9):
+            raise ValueError("Global knot interval must be a multiple of the QP timestep")
+        # The distance/speed lower bound is necessary, not a claim about the
+        # shortest feasible obstacle-avoiding duration. Bound the search around
+        # the existing A*-derived initial guess, keeping at least that guess.
+        lower_T = max(0.65 * T, np.linalg.norm(goal - start) / speed_limit)
+        upper_T = math.ceil(max(1.25 * T, lower_T + KNOT_DT) / KNOT_DT) * KNOT_DT
+        initial_T = T
+        cfg_time, _ = make_config(T)
+        # Keep the same bounds, yaw schedule and number of intervals on every
+        # attempt. Vary only the initial duration guess to escape local failures.
+        guess = float(np.clip(initial_T, lower_T, upper_T))
+        guesses = (guess, (guess + upper_T) / 2, (lower_T + upper_T) / 2)
+        failures = []
+        time_info = dict(time_weight=cfg.time_weight, initial_T=initial_T,
+                         optimized_T=None, time_min=lower_T, time_max=upper_T,
+                         duration_objective=None, provisional_objective=None)
+        for attempt, guess in enumerate(guesses, 1):
+            try:
+                with _quiet(), (_planner_seed(seed) if seed is not None else nullcontext()):
+                    timing = optimize_duration(
+                        np.r_[start, 0.0, 0.0], np.r_[goal, 0.0, 0.0],
+                        geometry, dict(cfg_time, T=guess), time_weight=cfg.time_weight,
+                        T_min=lower_T, T_max=upper_T)
+                if not timing["success"]:
+                    raise RuntimeError(timing["return_status"])
+                optimal_T = timing["optimized_T"]
+                if not np.isfinite(optimal_T) or not lower_T - 1e-6 <= optimal_T <= upper_T + 1e-6:
+                    raise RuntimeError("optimized duration outside allowed bounds")
+            except (ValueError, RuntimeError) as err:
+                failures.append(dict(attempt=attempt, initial_guess=guess, status=str(err)))
+                print(f"Duration optimization attempt {attempt}/3 failed: {err}", flush=True)
+                continue
+            T = min(upper_T, math.ceil(optimal_T / KNOT_DT - 1e-9) * KNOT_DT)
+            time_info.update(optimized_T=optimal_T, duration_objective=timing["objective"],
+                             provisional_objective=timing["objective_breakdown"])
+            break
+        else:
+            T = initial_T
+            print(f"Duration optimization failed after 3 attempts; falling back to A*-derived T={T:.1f} s",
+                  flush=True)
+        time_info.update(duration_attempts=attempt, duration_failures=failures,
+                         duration_fallback=time_info["optimized_T"] is None)
+
+    last = "not attempted"
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        planner_cfg, tube = make_config(T)
+        # Certify/repair only the final numeric grid; the existing adapter's
+        # 50 Hz clearance check is also retained (actual runtime interpolation).
+        if variable_time and cfg.footprint == "three_circle":
+            planner_cfg["continuous_clearance"] = True
         try:
             with _quiet(), (_planner_seed(seed) if seed is not None else nullcontext()):
                 result = plan_trajectory(np.r_[start, 0.0, 0.0], np.r_[goal, 0.0, 0.0], geometry, planner_cfg)
@@ -240,9 +310,12 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
             raise NoFeasiblePlan(f"planner rejected {geometry.name}: {err}") from err
         if not result["success"]:
             last = result["return_status"]
-            T += RETRY_TIME
+            if variable_time and T >= upper_T - 1e-9:
+                break
+            T = min(upper_T, T + RETRY_TIME)
             continue
 
+        T = float(result["t"][-1])
         h = result["t"][1] - result["t"][0]
         if cfg.footprint == "three_circle":     # the yaw the planner used for its own collision checks
             yaw = np.unwrap(result["yaw_ref"])
@@ -255,10 +328,17 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
             r_extra += -slack + 0.01
             last = f"cut the inflated constraints by {100 * -slack:.2f} cm between samples"
             continue
+        final_cost = objective_breakdown(result["t"], result["u"],
+                                         planner_cfg["smoothness_weight"], cfg.time_weight)
         return Plan(reference, geometry, tube, circle, T, slack, attempt,
                     {"status": result["return_status"], "r_extra": r_extra, "friction_mu": geometry.friction_mu,
-                     "seed": "corridor" if seed is not None else "astar"})
-    raise NoFeasiblePlan(f"no valid plan on {geometry.name} after {MAX_ATTEMPTS} attempts: {last}")
+                     "seed": "corridor" if seed is not None else "astar",
+                     "final_objective": final_cost,
+                     "peak_reference_speed_mps": float(np.linalg.norm(result["x"][:, 2:], axis=1).max()),
+                     "peak_reference_accel_mps2": float(np.linalg.norm(result["u"], axis=1).max()),
+                     **time_info})
+    fallback = "; duration optimization failed after 3 attempts (A* fallback)" if time_info.get("duration_fallback") else ""
+    raise NoFeasiblePlan(f"no valid plan on {geometry.name} after {MAX_ATTEMPTS} attempts: {last}{fallback}")
 
 
 def plan_from_trajectory(course, t, x, u, yaw_ref, cfg, tube_radius=None, gap=None, variant=None) -> Plan:

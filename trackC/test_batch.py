@@ -49,6 +49,7 @@ class Matrix(unittest.TestCase):
 
     def test_controller_settings_match_the_decisions(self):
         self.assertEqual(CONTROLLERS["nominal"]["cone_mu"], 0.5)
+        self.assertEqual(CONTROLLERS["nominal_follower"]["cone_mu"], 0.5)
         self.assertEqual(CONTROLLERS["robust_follower"]["cone_mu"], 0.3)          # mu_lo prior (B2, B4)
         self.assertAlmostEqual(CONTROLLERS["robust_follower"]["tube_margin"], 0.373 + 0.0233, places=3)
 
@@ -56,10 +57,47 @@ class Matrix(unittest.TestCase):
         with self.assertRaises(SystemExit):
             build_jobs(["learned"], [None], [None], [0])
 
-    def test_retired_nominal_is_refused_but_keeps_its_settings(self):
+    def test_retired_nominal_follower_is_refused_but_keeps_its_settings(self):
         with self.assertRaisesRegex(SystemExit, "retired"):
-            build_jobs(["nominal"], [None], [None], [0])
-        self.assertEqual(CONTROLLERS["nominal"]["follower"], "path")
+            build_jobs(["nominal_follower"], [None], [None], [0])
+        self.assertEqual(CONTROLLERS["nominal_follower"]["follower"], "path")
+
+    def test_sweep_controllers(self):
+        nominal, nmpc, robust, m10, m20 = (CONTROLLERS[c] for c in
+                                           ("nominal", "nominal_mpc", "robust", "margin10", "margin20"))
+        self.assertEqual((nominal["follower"], nominal["cone_mu"], nominal["use_tube"]), ("midlayer", 0.5, False))
+        self.assertEqual((nmpc["cone_mu"], nmpc["use_tube"]), (0.3, False))
+        self.assertEqual((robust["cone_mu"], robust["use_tube"]), (0.3, True))
+        self.assertEqual((m10["cone_mu"], m10["use_tube"], m10["r_safety_three"]), (0.3, False, 0.10))
+        self.assertEqual(m20["r_safety_three"], 0.20)
+
+    def test_speed_caps_seed_major_with_unique_ids(self):
+        from trackC.batch import parse_v_caps
+        caps = parse_v_caps("0.18,0.22")
+        jobs = build_jobs(["nominal", "robust"], ["low", "matched"], [1.5], [0, 1], time_weight=1.0, v_caps=caps)
+        self.assertEqual(len(jobs), 2 * 2 * 2 * 2)
+        self.assertEqual(len({j["id"] for j in jobs}), len(jobs))
+        self.assertEqual([j["seed"] for j in jobs], [0] * 8 + [1] * 8)          # one full replicate first
+        self.assertEqual(sorted({j["v_cap"] for j in jobs}), [0.18, 0.22])
+        self.assertIn("_v0.18_", jobs[0]["id"])
+        with self.assertRaises(ValueError):
+            build_jobs(["robust_follower"], [None], [None], [0], v_caps=[0.2])
+        with self.assertRaises(ValueError):
+            parse_v_caps("0,0.2")
+
+    def test_job_settings_reach_the_mid_layer_config(self):
+        from trackC.batch_sim import midlayer_config
+        (job,) = build_jobs(["margin20"], ["low"], [1.5], [0], time_weight=1.0, v_caps=[0.5])
+        cfg = midlayer_config(job)
+        self.assertEqual((cfg.v_max, cfg.v_ramp, cfg.use_tube, cfg.time_weight), (0.5, 0.5, False, 1.0))
+        self.assertAlmostEqual(cfg.r_safety, 0.20)
+        self.assertGreaterEqual(cfg.v_cmd_max, 0.8)
+        self.assertAlmostEqual(cfg.v_cmd_max_ramp, 0.7)
+        self.assertAlmostEqual(cfg.plan_nominal_speed, 0.3)
+        self.assertEqual((cfg.mu_plan, cfg.mu_lo), (0.5, 0.3))               # the same model for every controller
+        (job,) = build_jobs(["robust"], ["low"], [1.5], [0])
+        cfg = midlayer_config(job)
+        self.assertEqual((cfg.v_max, cfg.v_ramp, cfg.r_safety, cfg.plan_nominal_speed), (0.5, 0.18, 0.05, 0.0))
 
     def test_robust_runs_the_mid_layer_at_mu_lo(self):
         (job,) = build_jobs(["robust"], ["low"], [1.35], [0])
@@ -67,6 +105,15 @@ class Matrix(unittest.TestCase):
         self.assertEqual(job["cone_mu"], 0.3)
         self.assertIsNone(job["tube_margin"])                                  # set by the mid layer's own plan
         self.assertEqual({j["follower"] for j in build_jobs(["robust_follower"], [None], [None], [0])}, {"path"})
+
+    def test_time_weight_shared_by_both_midlayer_jobs(self):
+        jobs = build_jobs(["nominal_mpc", "robust"], ["low"], [1.35], [2], time_weight=1.0)
+        self.assertEqual([j["time_weight"] for j in jobs], [1.0, 1.0])
+        self.assertEqual([j["use_tube"] for j in jobs], [False, True])
+        with self.assertRaises(ValueError):
+            build_jobs(["robust"], ["low"], [1.35], [2], time_weight=-1)
+        with self.assertRaises(ValueError):
+            build_jobs(["robust_follower"], ["low"], [1.35], [2], time_weight=1)
 
     def test_nominal_mpc_is_robust_without_the_tube(self):
         robust, nominal_mpc = build_jobs(["robust", "nominal_mpc"], ["low"], [1.35], [0])
@@ -174,6 +221,31 @@ class Slips(unittest.TestCase):
         contact = np.r_[np.ones(90, bool), np.zeros(20, bool), np.ones(90, bool)]
         found = slip_windows(signals(n, np.full(n, 0.12)), contact)
         self.assertEqual([k for k, _ in found], [0, 110])
+
+
+class Drift(unittest.TestCase):
+    def test_cross_track_and_lag_are_split(self):
+        import tempfile
+        from trackC.batch_sim import drift_metrics, midlayer_config, point_to_path
+        path = np.column_stack((np.linspace(0, 5, 101), np.zeros(101)))
+        np.testing.assert_allclose(point_to_path(np.array([[1.0, 0.3], [6.0, 0.0], [2.5, -0.1]]), path),
+                                   [0.3, 1.0, 0.1], atol=1e-12)
+        n = 1000                                           # 0.2 m to the left of the path, 0.3 m behind the reference
+        log = dict(base_pos=np.column_stack((np.linspace(0, 4, n), np.full(n, 0.2), np.zeros(n))),
+                   mid_ref_error=np.full(n, np.hypot(0.2, 0.3)), base_lin_vel=np.tile([0.3, 0.0, 0.0], (n, 1)),
+                   mid_cmd_saturated=np.r_[np.ones(100, bool), np.zeros(n - 100, bool)])
+        with tempfile.TemporaryDirectory() as d:
+            f = f"{d}/plan.npz"
+            np.savez(f, xy=path, knots_x=np.tile([0, 0, 0.3, 0.4], (5, 1)), tube_radius=0.0)
+            (job,) = build_jobs(["nominal"], ["low"], [1.5], [0])
+            m = drift_metrics(log, f, midlayer_config(job), 0.4)
+        self.assertAlmostEqual(m["cross_track_max"], 0.2)
+        self.assertAlmostEqual(m["lag_max"], 0.3)
+        self.assertAlmostEqual(m["drift_over_tube"], 0.5)
+        self.assertAlmostEqual(m["drift_over_margin"], 4.0)
+        self.assertAlmostEqual(m["cmd_saturated_fraction"], 0.1)
+        self.assertAlmostEqual(m["plan_speed_max"], 0.5)
+        self.assertAlmostEqual(m["achieved_speed_mean"], 0.3)
 
 
 if __name__ == "__main__":

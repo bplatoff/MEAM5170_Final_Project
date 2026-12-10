@@ -51,10 +51,14 @@ REPO = Path(__file__).resolve().parents[1]
 # `retired` ones keep their settings, so old runs still resume and summarize, but new sweeps refuse them; delete the
 # key to run one again.
 CONTROLLERS = {
-    "nominal": dict(
+    "nominal_follower": dict(
         available=True, follower="path", cone_mu=MU_NOMINAL, tube_margin=0.0, v_ref=0.4,
-        retired="replaced by nominal_mpc (Dec 9, 2026), the robust mid layer without the tube",
+        retired="replaced by nominal_mpc and the mid-layer nominal (Dec 9, 2026); was 'nominal' in the R1 runs",
         note="stage 1: per-foot MPC with cones at 0.5, path follower on a plan with no tube"),
+    "nominal": dict(
+        available=True, follower="midlayer", cone_mu=MU_NOMINAL, tube_margin=None, v_ref=None, use_tube=False,
+        note="nominal MPC: the robust mid layer (QP + LQR) with no tube and cones at the planner's 0.5, so plan and "
+             "feet agree and nothing is held back for low friction. Footprint + 0.05 m + heading allowance only"),
     "robust_follower": dict(
         available=True, follower="path", cone_mu=PriorFrictionMap().mu_lo,
         tube_margin=ROBUST_TUBE_RADIUS + HEADING_ALLOWANCE, v_ref=0.2,
@@ -70,6 +74,15 @@ CONTROLLERS = {
         use_tube=False,
         note="'robust' with the tube removed: same QP, LQR, cones at mu_lo = 0.3 and margins, but no QP tightening "
              "and a plan inflated by footprint + 0.05 m + heading allowance only. Isolates what the tube buys"),
+    "margin10": dict(
+        available=True, follower="midlayer", cone_mu=PriorFrictionMap().mu_lo, tube_margin=None, v_ref=None,
+        use_tube=False, r_safety_three=0.10,
+        note="fixed-margin baseline: nominal_mpc (cones 0.3, no tube) with a 10 cm safety margin per footprint circle "
+             "instead of 5 cm, in both the plan and the QP"),
+    "margin20": dict(
+        available=True, follower="midlayer", cone_mu=PriorFrictionMap().mu_lo, tube_margin=None, v_ref=None,
+        use_tube=False, r_safety_three=0.20,
+        note="fixed-margin baseline: as margin10 with a 20 cm margin"),
     "learned": dict(available=False, needs="the certificate layer's friction map (task 3.3)"),
     "oracle": dict(available=False, needs="per-foot true friction in run() (Jacob's run() interface)"),
 }
@@ -92,24 +105,46 @@ def parse_gaps(text):
     return [round(float(g), 3) for g in text.split(",")]
 
 
-def build_jobs(controllers, variants, gaps, seeds) -> list:
-    """Every combination, in a stable order. Job ids are readable and unique."""
-    jobs = []
+def parse_v_caps(text):
+    """'0.18,0.22' -> [0.18, 0.22]; '0.2:0.4:0.1' -> [0.2, 0.3, 0.4]; None -> [None] (MidLayerConfig's own limits)."""
+    caps = parse_gaps(text)
+    if any(c is not None and not 0.0 < c <= 2.0 for c in caps):
+        raise ValueError("speed caps must be in (0, 2] m/s")
+    return caps
+
+
+def build_jobs(controllers, variants, gaps, seeds, time_weight=0.0, v_caps=(None,)) -> list:
+    """Every combination, seed-major: all of seed 0 (every cap, controller, variant and gap), then all of seed 1, ...
+    so a sweep stopped early still holds complete replicates. Job ids are readable and unique.
+    v_caps: the mid layer's speed cap per job [m/s] (planner max speed and the QP's v_max, on ramp and flat);
+    None keeps MidLayerConfig's limits. A cap is only for midlayer controllers."""
+    if not np.isfinite(time_weight) or time_weight < 0.0:
+        raise ValueError("time_weight must be finite and nonnegative")
     for ctrl in controllers:
         spec = CONTROLLERS[ctrl]
         if spec.get("retired"):
             raise SystemExit(f"controller '{ctrl}' is retired: {spec['retired']}")
         if not spec["available"]:
             raise SystemExit(f"controller '{ctrl}' is not available yet: needs {spec['needs']}")
-        for variant in variants:
-            for gap in gaps:
-                for seed in seeds:
-                    gid = "nogap" if gap is None else f"g{gap:.2f}"
-                    vid = variant or "file"
-                    jobs.append(dict(id=f"{ctrl}_{vid}_{gid}_s{seed:03d}", controller=ctrl, variant=variant, gap=gap,
-                                     seed=seed, follower=spec["follower"], cone_mu=spec["cone_mu"],
-                                     tube_margin=spec["tube_margin"], v_ref=spec["v_ref"],
-                                     use_tube=spec.get("use_tube", True)))
+        if time_weight > 0.0 and spec["follower"] != "midlayer":
+            raise ValueError("positive time_weight requires a midlayer controller")
+        if any(c is not None for c in v_caps) and spec["follower"] != "midlayer":
+            raise ValueError("a speed cap requires a midlayer controller")
+    jobs = []
+    for seed in seeds:
+        for cap in v_caps:
+            for ctrl in controllers:
+                spec = CONTROLLERS[ctrl]
+                for variant in variants:
+                    for gap in gaps:
+                        gid = "nogap" if gap is None else f"g{gap:.2f}"
+                        vid = variant or "file"
+                        cid = "" if cap is None else f"_v{cap:.2f}"
+                        jobs.append(dict(id=f"{ctrl}{cid}_{vid}_{gid}_s{seed:03d}", controller=ctrl, variant=variant,
+                                         gap=gap, seed=seed, follower=spec["follower"], cone_mu=spec["cone_mu"],
+                                         tube_margin=spec["tube_margin"], v_ref=spec["v_ref"],
+                                         use_tube=spec.get("use_tube", True), time_weight=float(time_weight),
+                                         v_cap=cap, r_safety_three=spec.get("r_safety_three")))
     return jobs
 
 
@@ -194,14 +229,16 @@ def prepare(run_dir: Path, a) -> list:
     seeds = list(range(a.seeds)) if a.seed_list is None else a.seed_list
     gaps = parse_gaps(a.gaps)
     variants = a.variants or [None]
-    jobs = build_jobs(a.controllers, variants, gaps, seeds)
+    v_caps = parse_v_caps(a.v_caps)
+    jobs = build_jobs(a.controllers, variants, gaps, seeds, time_weight=a.time_weight, v_caps=v_caps)
     manifest = dict(created=datetime.now().isoformat(timespec="seconds"), course=course_path,
                     course_sha256=hashlib.sha256(Path(course_path).read_bytes()).hexdigest(), gaps=gaps,
-                    variants=variants, seeds=seeds, controllers={c: CONTROLLERS[c] for c in a.controllers},
-                    timeout=a.timeout, planner=PLANNER_BASE, git=git_state(), jobs=len(jobs))
+                    variants=variants, seeds=seeds, v_caps=v_caps, controllers={c: CONTROLLERS[c] for c in a.controllers},
+                    timeout=a.timeout, time_weight=a.time_weight, planner=PLANNER_BASE, git=git_state(), jobs=len(jobs))
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
 
-    print(f"{len(jobs)} jobs; building scenes")
+    print(f"{len(jobs)} jobs; at about {MINUTES_PER_JOB:.0f} min per job per worker, roughly "
+          f"{len(jobs) * MINUTES_PER_JOB / max(1, a.workers) / 60:.1f} h with {a.workers} worker(s); building scenes")
     scenes = {}
     for v in variants:
         for g in gaps:
@@ -249,6 +286,8 @@ def prepare(run_dir: Path, a) -> list:
     return jobs
 
 
+MINUTES_PER_JOB = 10.0      # wall time of one mid-layer run on the i7-6700K with 4 parallel jobs (R1); for the estimate only
+
 INTERRUPTED = (-2, 130, -15, 143)          # return codes of a job stopped by Ctrl-C (SIGINT) or SIGTERM
 
 
@@ -268,7 +307,8 @@ def run_one(job: dict, run_dir: Path, wall_timeout: float) -> str:
     result_file = Path(job["result_file"])
     if job.get("follower", "path") == "path" and job["plan_file"] is None:   # no route: nothing to simulate
         r = no_plan_metrics(job["plan_info"]["reason"])
-        r.update({k: job[k] for k in ("id", "controller", "variant", "gap", "seed", "cone_mu", "tube_margin")})
+        r.update({k: job.get(k) for k in ("id", "controller", "variant", "gap", "seed", "cone_mu", "tube_margin",
+                                          "v_cap", "use_tube", "r_safety_three", "time_weight")})
         r["start_pose"] = job["start_pose"]
         result_file.write_text(json.dumps(r, indent=1, default=str))
         return r["outcome"]
@@ -283,7 +323,8 @@ def run_one(job: dict, run_dir: Path, wall_timeout: float) -> str:
             pass
     if not result_file.exists():
         r = dict(outcome="crashed", reached_goal=False, error="no result written (wall-clock timeout or hard crash)")
-        r.update({k: job[k] for k in ("id", "controller", "variant", "gap", "seed", "cone_mu", "tube_margin")})
+        r.update({k: job.get(k) for k in ("id", "controller", "variant", "gap", "seed", "cone_mu", "tube_margin",
+                                          "v_cap", "use_tube", "r_safety_three", "time_weight")})
         result_file.write_text(json.dumps(r, indent=1, default=str))
     return json.loads(result_file.read_text())["outcome"]
 
@@ -316,10 +357,15 @@ def run_all(jobs, run_dir: Path, workers: int, wall_timeout: float):
 
 
 # ---------------------------------------------------------------- summary
-ROW_KEYS = ("id", "controller", "variant", "gap", "seed", "outcome", "reached_goal", "time_to_goal", "ramp_time",
+ROW_KEYS = ("id", "controller", "v_cap", "variant", "gap", "seed", "cone_mu", "r_safety_three", "time_weight", "use_tube", "plan_T", "duration_attempts", "duration_fallback", "metrics_tube", "outcome", "reached_goal", "time_to_goal", "ramp_time",
             "collision_steps", "body_clearance", "circle_slack", "tube_used", "slips", "slip_ratio_median",
             "limit_fraction", "sim_time", "plan_failure", "error", "plan_tube", "ref_tube_used_median",
-            "ref_tube_used_max", "time_outside_tube", "pos_over_radius_max", "tube_violations")
+            "ref_tube_used_max", "time_outside_tube", "pos_over_radius_max", "tube_violations",
+            # speed sweep (Dec 9): drift from the plan, lag behind it, clipping, and Austin's disturbance check
+            "plan_speed_max", "achieved_speed_mean", "achieved_speed_p95", "cross_track_max", "cross_track_p95",
+            "lag_max", "lag_p95", "ref_error_max", "drift_over_tube", "drift_over_margin", "cmd_saturated_fraction",
+            "longest_saturated_s", "max_disturbance_pnorm", "r_w_pnorm", "disturbance_exceedance_fraction",
+            "tube_exceedances", "model_label", "analyzer_error")
 PASS_RATE_TARGET = 0.8
 
 
@@ -344,14 +390,15 @@ def summarize(run_dir: Path, publish: Path | None = None):
 
     groups = {}
     for r in rows:
-        groups.setdefault((r["controller"], r["variant"] or "-", r["gap"]), []).append(r)
+        groups.setdefault((r["controller"], r.get("v_cap"), r["variant"] or "-", r["gap"]), []).append(r)
     summary = []
-    for (ctrl, variant, gap), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or 0)):
+    for (ctrl, cap, variant, gap), rs in sorted(groups.items(),
+                                                key=lambda kv: (kv[0][0], kv[0][1] or 0, kv[0][2], kv[0][3] or 0)):
         ok = [r for r in rs if r["outcome"] == "success"]
         counts = {o: sum(r["outcome"] == o for r in rs) for o in
                   ("success", "collision", "fall", "timeout", "no_feasible_plan", "crashed")}
         summary.append(dict(
-            controller=ctrl, variant=variant, gap=gap, runs=len(rs), pass_rate=len(ok) / len(rs), **counts,
+            controller=ctrl, v_cap=cap, variant=variant, gap=gap, runs=len(rs), pass_rate=len(ok) / len(rs), **counts,
             time_to_goal_mean=_mean([r.get("time_to_goal") for r in ok]),
             time_to_goal_median=float(np.median([r["time_to_goal"] for r in ok])) if ok else None,
             ramp_time_mean=_mean([r.get("ramp_time") for r in ok]),
@@ -362,7 +409,14 @@ def summarize(run_dir: Path, publish: Path | None = None):
             ref_tube_used_max=max((r["ref_tube_used_max"] for r in rs if r.get("ref_tube_used_max") is not None),
                                   default=None),
             slips_mean=_mean([r.get("slips") for r in rs]),
-            limit_fraction_mean=_mean([r.get("limit_fraction") for r in rs])))
+            limit_fraction_mean=_mean([r.get("limit_fraction") for r in rs]),
+            achieved_speed_mean=_mean([r.get("achieved_speed_mean") for r in rs]),
+            cross_track_max=max((r["cross_track_max"] for r in rs if r.get("cross_track_max") is not None),
+                                default=None),
+            cross_track_p95_mean=_mean([r.get("cross_track_p95") for r in rs]),
+            lag_max=max((r["lag_max"] for r in rs if r.get("lag_max") is not None), default=None),
+            cmd_saturated_fraction_mean=_mean([r.get("cmd_saturated_fraction") for r in rs]),
+            outside_model=sum(r.get("model_label") == "outside" for r in rs)))
     with open(run_dir / "summary.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(summary[0]))
         w.writeheader()
@@ -380,18 +434,21 @@ def summarize(run_dir: Path, publish: Path | None = None):
              f"{' (uncommitted changes)' if manifest['git']['dirty'] else ''}, timeout {manifest['timeout']} s.", ""]
     for c, spec in manifest["controllers"].items():
         lines.append(f"- **{c}**: {spec.get('note', '')}")
-    lines += ["", "| controller | variant | gap [m] | runs | pass | success / collision / fall / timeout / no plan / "
+    lines += ["", "| controller | cap [m/s] | variant | gap [m] | runs | pass | success / collision / fall / timeout / no plan / "
               "crashed | time to goal [s] | ramp [s] | min body clearance [m] | max tube used | "
-              "path error / tube, median (worst) | slips / run | time at limit |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "path error / tube, median (worst) | slips / run | time at limit | speed [m/s] | cross-track max / p95 [m] | "
+              "lag max [m] | clipped | outside model |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for s in summary:
         lines.append(
-            f"| {s['controller']} | {s['variant']} | {fmt(s['gap'])} | {s['runs']} | {s['pass_rate']:.0%} | "
+            f"| {s['controller']} | {fmt(s['v_cap'])} | {s['variant']} | {fmt(s['gap'])} | {s['runs']} | {s['pass_rate']:.0%} | "
             f"{s['success']} / {s['collision']} / {s['fall']} / {s['timeout']} / {s['no_feasible_plan']} / "
             f"{s['crashed']} | {fmt(s['time_to_goal_mean'], 1)} | {fmt(s['ramp_time_mean'], 1)} | "
             f"{fmt(s['body_clearance_min'], 3)} | {fmt(s['tube_used_max'])} | "
             f"{fmt(s['ref_tube_used_median'])} ({fmt(s['ref_tube_used_max'])}) | {fmt(s['slips_mean'], 1)} | "
-            f"{fmt(s['limit_fraction_mean'])} |")
+            f"{fmt(s['limit_fraction_mean'])} | {fmt(s['achieved_speed_mean'])} | {fmt(s['cross_track_max'], 3)} / "
+            f"{fmt(s['cross_track_p95_mean'], 3)} | {fmt(s['lag_max'], 3)} | {fmt(s['cmd_saturated_fraction_mean'])} | "
+            f"{s['outside_model']} |")
     if smallest:
         lines += ["", f"Smallest gap cleared in at least {PASS_RATE_TARGET:.0%} of runs (A3.5):", ""]
         lines += [f"- {c}, {v} patch: {g:.2f} m" for (c, v), g in sorted(smallest.items())]
@@ -408,6 +465,8 @@ def summarize(run_dir: Path, publish: Path | None = None):
 
 
 def plot_summary(summary, run_dir: Path):
+    if len({s.get("v_cap") for s in summary}) > 1:          # a speed sweep: trackC.sweep_report draws those
+        return
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -440,10 +499,11 @@ def plot_summary(summary, run_dir: Path):
 # Poster figure P3: sized to its box on the 40 x 30 in poster, so font sizes are printed sizes (24 pt and up).
 POSTER_SIZE_IN = (11.4, 5.45)
 POSTER_FONT_PT = 24
-CONTROLLER_COLORS = {"nominal": "#95001A", "nominal_mpc": "#D1495B", "robust": "#0B1F5C", "robust_follower": "#4A6FA5"}
+CONTROLLER_COLORS = {"nominal": "#95001A", "nominal_mpc": "#D1495B", "margin10": "#E9A23B", "margin20": "#7A9E3B",
+                     "robust": "#0B1F5C", "robust_follower": "#4A6FA5", "nominal_follower": "#95001A"}
 FAILURES = (("collision", "collided", "#4B5563", None), ("fall", "fell", "#9CA3AF", "//"),
             ("no_feasible_plan", "no plan", "#D1D5DB", None), ("other", "timeout / crash", "#FFFFFF", ".."))
-VARIANT_TITLES = {"low": "low-friction patch (\u03bc 0.3)", "high": "high-friction patch (\u03bc 0.7\u20130.8)",
+VARIANT_TITLES = {"matched": "matched ground (\u03bc 0.5)", "low": "low-friction patch (\u03bc 0.3)", "high": "high-friction patch (\u03bc 0.7\u20130.8)",
                   "-": "course friction"}
 
 
@@ -456,10 +516,10 @@ def plot_poster(summary, run_dir: Path, out_name: str = "poster_outcomes.png"):
     import matplotlib.ticker
     from matplotlib.patches import Patch
     rows = [s for s in summary if s["gap"] is not None]
-    if not rows:
+    if not rows or len({s.get("v_cap") for s in summary}) > 1:   # a speed sweep: see trackC.sweep_report
         return None
-    variants = [v for v in ("low", "high", "-") if any(s["variant"] == v for s in rows)]
-    ctrls = [c for c in ("nominal", "nominal_mpc", "robust_follower", "robust")
+    variants = [v for v in ("low", "high", "matched", "-") if any(s["variant"] == v for s in rows)]
+    ctrls = [c for c in ("nominal", "nominal_mpc", "margin10", "margin20", "robust_follower", "robust")
              if any(s["controller"] == c for s in rows)]
     gaps = sorted({s["gap"] for s in rows}, reverse=True)                 # widest gap first: harder to the right
     plt.rcParams.update({"font.size": POSTER_FONT_PT, "hatch.linewidth": 1.5})
@@ -508,10 +568,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--course", default="trackC/courses/mixed_v1.yaml")
     ap.add_argument("--gaps", default=None, help="'0.6:1.1:0.1' or '0.8,1.0'; omit for courses without a gap")
-    ap.add_argument("--variants", nargs="*", choices=["low", "high"], default=None)
+    ap.add_argument("--variants", nargs="*", choices=["low", "high", "matched"], default=None,
+                    help="gap patch: low (0.3) or high (0.7/0.8); matched: the whole course at 0.5 (control ground)")
+    ap.add_argument("--v-caps", default=None, help="mid-layer speed caps [m/s] to sweep, '0.18,0.22' or "
+                    "'0.2:0.4:0.1'; each sets the planner's and the QP's max speed on ramp and flat")
     ap.add_argument("--seeds", type=int, default=20, help="seeds 0..N-1 (20 per gap width, as decided)")
     ap.add_argument("--seed-list", type=int, nargs="*", default=None, help="explicit seeds instead of --seeds")
     ap.add_argument("--controllers", nargs="+", default=["nominal_mpc", "robust"], choices=list(CONTROLLERS))
+    ap.add_argument("--time-weight", type=float, default=0.0, help="time penalty for both midlayer controllers; 0 retains fixed-duration planning")
     ap.add_argument("--timeout", type=float, default=150.0, help="simulated seconds per run")
     ap.add_argument("--wall-timeout", type=float, default=3600.0, help="wall-clock seconds before a job is killed")
     ap.add_argument("--workers", type=int, default=2)
