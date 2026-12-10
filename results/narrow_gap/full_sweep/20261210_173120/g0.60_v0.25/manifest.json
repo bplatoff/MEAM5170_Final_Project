@@ -1,0 +1,80 @@
+{
+ "created": "2026-12-10T18:05:01",
+ "course": "trackC/courses/mixed_v1.yaml",
+ "course_sha256": "58fa1b766b0a6d90e72513d829ed2513e297d9b1010890eb529a8b043991a86c",
+ "gaps": [
+  0.6
+ ],
+ "variants": [
+  "low"
+ ],
+ "seeds": [
+  0
+ ],
+ "v_caps": [
+  0.25
+ ],
+ "controllers": {
+  "nominal_mpc": {
+   "available": true,
+   "follower": "midlayer",
+   "cone_mu": 0.3,
+   "tube_margin": null,
+   "v_ref": null,
+   "use_tube": false,
+   "note": "'robust' with the tube removed: same QP, LQR, cones at mu_lo = 0.3 and margins, but no QP tightening and a plan inflated by footprint + 0.05 m + heading allowance only. Isolates what the tube buys"
+  },
+  "margin10": {
+   "available": true,
+   "follower": "midlayer",
+   "cone_mu": 0.3,
+   "tube_margin": null,
+   "v_ref": null,
+   "use_tube": false,
+   "r_safety_three": 0.1,
+   "note": "fixed-margin baseline: nominal_mpc (cones 0.3, no tube) with a 10 cm safety margin per footprint circle instead of 5 cm, in both the plan and the QP"
+  },
+  "margin20": {
+   "available": true,
+   "follower": "midlayer",
+   "cone_mu": 0.3,
+   "tube_margin": null,
+   "v_ref": null,
+   "use_tube": false,
+   "r_safety_three": 0.2,
+   "note": "fixed-margin baseline: as margin10 with a 20 cm margin"
+  },
+  "robust": {
+   "available": true,
+   "follower": "midlayer",
+   "cone_mu": 0.3,
+   "tube_margin": null,
+   "v_ref": null,
+   "use_tube": true,
+   "note": "mid-layer tube MPC (QP + LQR) with cones at mu_lo = 0.3, on a plan from Jacob's planner_adapter inflated by its own tube; settings as trackA.sim.run_midlayer --controller tube"
+  }
+ },
+ "timeout": 120.0,
+ "time_weight": 1.0,
+ "planner": {
+  "N": 75,
+  "horizon_mode": "astar_length",
+  "cruise_speed_mps": 0.3,
+  "time_buffer_s": 2.0,
+  "max_speed": 0.5,
+  "friction_mu": 0.5,
+  "smoothness_weight": 1.0,
+  "robot_length": 0.7,
+  "robot_width": 0.31,
+  "r_safety": 0.05,
+  "astar_resolution": 0.05,
+  "astar_clearance": 0.01,
+  "footprint_model": "three_circle",
+  "footprint_yaw_mode": "path_tangent"
+ },
+ "git": {
+  "commit": "ca2dbe2",
+  "dirty": true
+ },
+ "jobs": 4
+}
