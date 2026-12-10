@@ -32,7 +32,9 @@ FRICTION_CLASSES = {                     # class: (unseeded value, values a seed
     "medium": (0.5, (0.4, 0.5, 0.6)),
     "high": (0.8, (0.7, 0.8)),
 }
-GAP_VARIANTS = ("low", "high")           # friction class of the patch around the mid-ramp gap
+GAP_VARIANTS = ("low", "high", "matched")  # patch around the mid-ramp gap: class low or high. "matched": the control
+                                           # ground, every region and the patch at MU_NOMINAL (0.5), so nothing on the
+                                           # course is below the planner's friction
 
 _OLD_KEYS = ("friction_classes", "randomize_ranges")
 _OLD_COURSE_KEYS = ("ramp_mu_floor", "base_class")
@@ -100,8 +102,14 @@ def expand_mid_ramp_gap(cfg: dict) -> dict:
         {"id": "barrier", "center": [x, y_end / 2], "size": [t, y_end], "height": g["height"]})
     p = g["patch"]
     xa, xb, ya = x - t / 2 - p["before"], x + t / 2 + p["after"], max(0.0, y_end - p["margin"])
-    cfg.setdefault("regions", []).append(
-        {"id": "gap_patch", "class": variant, "polygon": [[xa, ya], [xb, ya], [xb, width], [xa, width]]})
+    patch = {"id": "gap_patch", "polygon": [[xa, ya], [xb, ya], [xb, width], [xa, width]]}
+    if variant == "matched":
+        cfg["regions"] = [{k: v for k, v in r.items() if k != "class"} | {"mu": MU_NOMINAL}
+                          for r in cfg.get("regions", [])]
+        patch["mu"] = MU_NOMINAL
+    else:
+        patch["class"] = variant
+    cfg.setdefault("regions", []).append(patch)
     return cfg
 
 

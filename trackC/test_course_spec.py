@@ -17,7 +17,7 @@ from trackC.terrain_gen import build
 
 MIXED = "trackC/courses/mixed_v1.yaml"
 COURSES = ["trackC/courses/flat_v1.yaml", "trackC/courses/ramp_v1.yaml", "trackC/courses/debug_v03.yaml", MIXED,
-           "trackC/courses/ramp_mu03_v1.yaml", "trackC/courses/mixed_mu03_v1.yaml"]
+           "trackC/courses/ramp_mu03_v1.yaml", "trackC/courses/mixed_mu03_v1.yaml", "trackC/courses/mixed_flat_v1.yaml"]
 
 
 class Friction(unittest.TestCase):
@@ -74,6 +74,19 @@ class MidRampGap(unittest.TestCase):
             seen = {resolve_friction(cfg, s)["gap_patch"] for s in range(30)}
             self.assertEqual(seen, values)
 
+    def test_matched_variant_puts_the_whole_course_at_nominal(self):
+        cfg = load_course_cfg(MIXED, gap=1.5, variant="matched")
+        for s in (None, 0, 1, 7):
+            self.assertEqual(set(resolve_friction(cfg, s).values()), {0.5})
+        self.assertIn("gap_patch", resolve_friction(cfg, 0))
+
+    def test_flat_copy_has_the_same_plan_view(self):
+        ramp, flat = load_course_cfg(MIXED, gap=1.5), load_course_cfg("trackC/courses/mixed_flat_v1.yaml", gap=1.5)
+        self.assertEqual(ramp["obstacles"], flat["obstacles"])
+        self.assertEqual(ramp["regions"], flat["regions"])
+        self.assertEqual(Course(flat["course"]).theta, 0.0)
+        self.assertEqual(Course(ramp["course"]).x2, Course(flat["course"]).x2)
+
     def test_loading_twice_does_not_add_a_second_barrier(self):
         cfg = load_course_cfg(load_course_cfg(MIXED))
         self.assertEqual(sum(o["id"] == "barrier" for o in cfg["obstacles"]), 1)
@@ -89,7 +102,7 @@ class MidRampGap(unittest.TestCase):
 
     def test_every_swept_variant_builds(self):
         for gap in np.round(np.arange(0.6, 1.11, 0.1), 2):
-            for variant in ("low", "high"):
+            for variant in ("low", "high", "matched"):
                 _, info = build(MIXED, seed=1, gap=float(gap), variant=variant)
                 self.assertEqual(info["name"], f"mixed_v1_g{gap:.2f}_{variant}_s1")
 

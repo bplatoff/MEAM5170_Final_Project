@@ -230,7 +230,8 @@ def plan_for_course(course_path, start_xy, start_yaw, cfg, model=None, gap=None,
         L = float(np.sum(np.linalg.norm(np.diff(seed, axis=0), axis=1)))
     has_ramp = geometry.course.theta > 0.0
     speed_limit = cfg.v_ramp if has_ramp else cfg.v_max
-    T = math.ceil(L / (NOMINAL_SPEED_RAMP if has_ramp else NOMINAL_SPEED) / KNOT_DT) * KNOT_DT
+    nominal_speed = cfg.plan_nominal_speed or (NOMINAL_SPEED_RAMP if has_ramp else NOMINAL_SPEED)
+    T = math.ceil(L / nominal_speed / KNOT_DT) * KNOT_DT
 
     def make_config(duration):
         tube = steady_tube if variable_time else constant_tube_radius(duration, cfg, model)
