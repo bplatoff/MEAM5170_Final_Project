@@ -31,6 +31,7 @@ cd "$REPO/Quadruped-PyMPC" && eval "$(pixi shell-hook -e humble-no-cuda)" 2>/dev
 set -u                                                                                 # so set -u only after it
 cd "$REPO"
 export PYTHONPATH=$REPO:$REPO/Quadruped-PyMPC
+export PYTHONUNBUFFERED=1
 python -c "import casadi, mujoco, gym_quadruped, acados_template" || { echo "not in the pixi environment"; exit 1; }
 
 if [ "${SMOKE:-0}" = 1 ]; then
@@ -38,7 +39,7 @@ if [ "${SMOKE:-0}" = 1 ]; then
   RAMP_CAPS=0.30; FLAT_CAPS=0.70; SEEDS=1; TIMEOUT=20; WALL=900
 else
   SWEEP=${1:-data/sweep/$(date +%Y%m%d_%H%M%S)}
-  RAMP_CAPS=0.18,0.22,0.25,0.30; FLAT_CAPS=0.22,0.35,0.50,0.70; SEEDS=2; TIMEOUT=150; WALL=1800
+  RAMP_CAPS=0.18,0.22,0.25,0.30; FLAT_CAPS=0.22,0.35,0.50,0.70; SEEDS=2; TIMEOUT=150; WALL=3600
 fi
 mkdir -p "$SWEEP"
 echo "sweep $SWEEP | commit $(git rev-parse --short HEAD)$(git diff --quiet || echo ' (uncommitted changes)') | python $(which python)"
