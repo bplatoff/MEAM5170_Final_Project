@@ -1,0 +1,85 @@
+01_outcomes.png / .pdf — All conditions; missing data and infeasibility are not collisions.
+02_clearance_vs_gap.png / .pdf — Minimum body clearance [cm]
+03_cross_track_vs_gap.png / .pdf — Maximum cross-track error [cm]
+04_cross_track_p95_vs_gap.png / .pdf — 95th percentile cross-track error [cm]
+05_margin_use_vs_gap.png / .pdf — Cross-track error / allocated margin or tube [%]
+06_lag_vs_gap.png / .pdf — Maximum along-track lag [m]
+07_ref_error_vs_gap.png / .pdf — Time-aligned position error / tube radius [%]
+08_saturation_vs_gap.png / .pdf — Commands saturated [%]
+09_disturbance_peak_vs_gap.png / .pdf — Peak disturbance / assumed bound [%]
+10_disturbance_fraction_vs_gap.png / .pdf — Feedback intervals exceeding disturbance bound [%]
+11_state_tube_exceedances_vs_gap.png / .pdf — Full-state tube exceedances (intervals)
+12_completion_time_vs_gap.png / .pdf — Collision-free time to goal [s]
+13_speed_vs_gap.png / .pdf — Mean achieved speed [m/s]
+14_slips_vs_gap.png / .pdf — Detected slip events
+15_contact_steps_vs_gap.png / .pdf — Logged wall contacts
+16_circle_slack_vs_gap.png / .pdf — Minimum circle slack [cm]
+17_plan_duration_vs_gap.png / .pdf — Planned duration [s]
+dashboard_g1.35_v0.25.png / .pdf — Wide-gap tracking and clearance comparison (one run each).
+bar_clearance_g1.35_v0.25.png / .pdf — Minimum body clearance [cm]
+bar_cross_track_g1.35_v0.25.png / .pdf — Maximum cross-track error [cm]
+bar_margin_use_g1.35_v0.25.png / .pdf — Cross-track error / allocated margin or tube [%]
+bar_lag_g1.35_v0.25.png / .pdf — Maximum along-track lag [m]
+bar_saturation_g1.35_v0.25.png / .pdf — Commands saturated [%]
+bar_completion_time_g1.35_v0.25.png / .pdf — Collision-free time to goal [s]
+dashboard_g1.35_v0.30.png / .pdf — Wide-gap tracking and clearance comparison (one run each).
+bar_clearance_g1.35_v0.30.png / .pdf — Minimum body clearance [cm]
+bar_cross_track_g1.35_v0.30.png / .pdf — Maximum cross-track error [cm]
+bar_margin_use_g1.35_v0.30.png / .pdf — Cross-track error / allocated margin or tube [%]
+bar_lag_g1.35_v0.30.png / .pdf — Maximum along-track lag [m]
+bar_saturation_g1.35_v0.30.png / .pdf — Commands saturated [%]
+bar_completion_time_g1.35_v0.30.png / .pdf — Collision-free time to goal [s]
+paths_g0.60_v0.25.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g0.60_v0.25.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+paths_g0.70_v0.25.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g0.70_v0.25.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+paths_g0.90_v0.25.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g0.90_v0.25.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+paths_g1.35_v0.25.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g1.35_v0.25.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+paths_g0.60_v0.30.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g0.60_v0.30.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+paths_g0.70_v0.30.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g0.70_v0.30.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+paths_g0.90_v0.30.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g0.90_v0.30.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+paths_g1.30_v0.30.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g1.30_v0.30.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+paths_g1.35_v0.30.png / .pdf — Actual CoM, reference, contact events (no fabricated trajectories for rejected plans).
+traces_g1.35_v0.30.png / .pdf — Time-aligned errors, saturation and tube bounds from raw logs.
+overnight_mixed_flat_v1_low_clearance.png / .pdf — Minimum body clearance [cm] (individual seeds and means)
+overnight_mixed_flat_v1_low_cross_track.png / .pdf — Maximum cross-track error [cm] (individual seeds and means)
+overnight_mixed_flat_v1_low_lag.png / .pdf — Maximum along-track lag [m] (individual seeds and means)
+overnight_mixed_flat_v1_low_saturation.png / .pdf — Commands saturated [%] (individual seeds and means)
+overnight_mixed_flat_v1_low_disturbance_peak.png / .pdf — Peak disturbance / assumed bound [%] (individual seeds and means)
+overnight_mixed_flat_v1_low_disturbance_fraction.png / .pdf — Feedback intervals exceeding disturbance bound [%] (individual seeds and means)
+overnight_mixed_flat_v1_low_completion_time.png / .pdf — Collision-free time to goal [s] (individual seeds and means)
+overnight_mixed_flat_v1_low_speed.png / .pdf — Mean achieved speed [m/s] (individual seeds and means)
+overnight_mixed_flat_v1_low_slips.png / .pdf — Detected slip events (individual seeds and means)
+overnight_mixed_flat_v1_matched_clearance.png / .pdf — Minimum body clearance [cm] (individual seeds and means)
+overnight_mixed_flat_v1_matched_cross_track.png / .pdf — Maximum cross-track error [cm] (individual seeds and means)
+overnight_mixed_flat_v1_matched_lag.png / .pdf — Maximum along-track lag [m] (individual seeds and means)
+overnight_mixed_flat_v1_matched_saturation.png / .pdf — Commands saturated [%] (individual seeds and means)
+overnight_mixed_flat_v1_matched_disturbance_peak.png / .pdf — Peak disturbance / assumed bound [%] (individual seeds and means)
+overnight_mixed_flat_v1_matched_disturbance_fraction.png / .pdf — Feedback intervals exceeding disturbance bound [%] (individual seeds and means)
+overnight_mixed_flat_v1_matched_completion_time.png / .pdf — Collision-free time to goal [s] (individual seeds and means)
+overnight_mixed_flat_v1_matched_speed.png / .pdf — Mean achieved speed [m/s] (individual seeds and means)
+overnight_mixed_flat_v1_matched_slips.png / .pdf — Detected slip events (individual seeds and means)
+overnight_mixed_v1_low_clearance.png / .pdf — Minimum body clearance [cm] (individual seeds and means)
+overnight_mixed_v1_low_cross_track.png / .pdf — Maximum cross-track error [cm] (individual seeds and means)
+overnight_mixed_v1_low_lag.png / .pdf — Maximum along-track lag [m] (individual seeds and means)
+overnight_mixed_v1_low_saturation.png / .pdf — Commands saturated [%] (individual seeds and means)
+overnight_mixed_v1_low_disturbance_peak.png / .pdf — Peak disturbance / assumed bound [%] (individual seeds and means)
+overnight_mixed_v1_low_disturbance_fraction.png / .pdf — Feedback intervals exceeding disturbance bound [%] (individual seeds and means)
+overnight_mixed_v1_low_completion_time.png / .pdf — Collision-free time to goal [s] (individual seeds and means)
+overnight_mixed_v1_low_speed.png / .pdf — Mean achieved speed [m/s] (individual seeds and means)
+overnight_mixed_v1_low_slips.png / .pdf — Detected slip events (individual seeds and means)
+overnight_mixed_v1_matched_clearance.png / .pdf — Minimum body clearance [cm] (individual seeds and means)
+overnight_mixed_v1_matched_cross_track.png / .pdf — Maximum cross-track error [cm] (individual seeds and means)
+overnight_mixed_v1_matched_lag.png / .pdf — Maximum along-track lag [m] (individual seeds and means)
+overnight_mixed_v1_matched_saturation.png / .pdf — Commands saturated [%] (individual seeds and means)
+overnight_mixed_v1_matched_disturbance_peak.png / .pdf — Peak disturbance / assumed bound [%] (individual seeds and means)
+overnight_mixed_v1_matched_disturbance_fraction.png / .pdf — Feedback intervals exceeding disturbance bound [%] (individual seeds and means)
+overnight_mixed_v1_matched_completion_time.png / .pdf — Collision-free time to goal [s] (individual seeds and means)
+overnight_mixed_v1_matched_speed.png / .pdf — Mean achieved speed [m/s] (individual seeds and means)
+overnight_mixed_v1_matched_slips.png / .pdf — Detected slip events (individual seeds and means)
