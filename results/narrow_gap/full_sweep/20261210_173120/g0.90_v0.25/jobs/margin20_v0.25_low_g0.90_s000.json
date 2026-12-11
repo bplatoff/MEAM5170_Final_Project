@@ -1,0 +1,29 @@
+{
+ "id": "margin20_v0.25_low_g0.90_s000",
+ "controller": "margin20",
+ "variant": "low",
+ "gap": 0.9,
+ "seed": 0,
+ "follower": "midlayer",
+ "cone_mu": 0.3,
+ "tube_margin": null,
+ "v_ref": null,
+ "use_tube": false,
+ "time_weight": 1.0,
+ "v_cap": 0.25,
+ "r_safety_three": 0.2,
+ "plan_out": "data/full_gap_sweep/20261210_173120/g0.90_v0.25/stress/20261210_175124/plans/margin20_v0.25_low_g0.90_s000.npz",
+ "start_pose": {
+  "x": 1.165596451030633,
+  "y": 0.9760629003260407,
+  "yaw": 0.008461461903258286
+ },
+ "course_file": "data/full_gap_sweep/20261210_173120/g0.90_v0.25/stress/20261210_175124/courses/margin20_v0.25_low_g0.90_s000.yaml",
+ "plan_file": null,
+ "plan_info": {
+  "planner": "trackA.mid_layer.planner_adapter, in the job"
+ },
+ "timeout": 120.0,
+ "log_dir": "data/full_gap_sweep/20261210_173120/g0.90_v0.25/stress/20261210_175124/logs",
+ "result_file": "data/full_gap_sweep/20261210_173120/g0.90_v0.25/stress/20261210_175124/results/margin20_v0.25_low_g0.90_s000.json"
+}

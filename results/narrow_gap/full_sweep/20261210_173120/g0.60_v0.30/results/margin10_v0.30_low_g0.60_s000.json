@@ -1,0 +1,21 @@
+{
+ "outcome": "no_feasible_plan",
+ "reached_goal": false,
+ "plan_failure": "opening at x = 5.95 m is 0.600 m wide; the footprint needs 0.635 m (2 x (circle with margin 0.294 + tube 0.000 + heading 0.023)); not planned",
+ "id": "margin10_v0.30_low_g0.60_s000",
+ "controller": "margin10",
+ "variant": "low",
+ "gap": 0.6,
+ "seed": 0,
+ "cone_mu": 0.3,
+ "tube_margin": null,
+ "time_weight": 1.0,
+ "use_tube": false,
+ "v_cap": 0.3,
+ "r_safety_three": 0.1,
+ "start_pose": {
+  "x": 1.165596451030633,
+  "y": 0.9760629003260407,
+  "yaw": 0.008461461903258286
+ }
+}

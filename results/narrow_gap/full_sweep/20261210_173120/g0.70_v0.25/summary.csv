@@ -1,0 +1,5 @@
+controller,v_cap,variant,gap,runs,pass_rate,success,collision,fall,timeout,no_feasible_plan,crashed,time_to_goal_mean,time_to_goal_median,ramp_time_mean,body_clearance_min,tube_used_max,ref_tube_used_median,ref_tube_used_max,slips_mean,limit_fraction_mean,achieved_speed_mean,cross_track_max,cross_track_p95_mean,lag_max,cmd_saturated_fraction_mean,outside_model
+margin10,0.25,low,0.7,1,0.0,0,1,0,0,0,0,,,,0.001049455817496714,3.587825785966721,1.3458502031303419,4.74566042484792,9.0,0.39994943536153715,0.24015827958979905,0.38420697657988995,0.3251557810780289,1.7345661337416096,0.733948950256991,1
+margin20,0.25,low,0.7,1,0.0,0,0,0,0,1,0,,,,,,,,,,,,,,,0
+nominal_mpc,0.25,low,0.7,1,0.0,0,1,0,0,0,0,,,,0.00255012786459341,3.4262191052910738,1.3442337545994036,4.550974522892258,10.0,0.4103505105594917,0.2418030638790532,0.38151658992605786,0.3462590383827711,1.6584525751784946,0.732404273090957,1
+robust,0.25,low,0.7,1,0.0,0,0,0,0,1,0,,,,,,,,,,,,,,,0
